@@ -110,13 +110,14 @@
  $('scheduleDriverEmail').addEventListener('change',()=>{resetSchedule();loadDriverSchedule();});
  $('showInactiveSchedules').addEventListener('change',()=>loadDriverSchedule());$('newDriverScheduleBtn').addEventListener('click',resetSchedule);$('loadDriverScheduleBtn').addEventListener('click',()=>loadDriverSchedule());
  let scheduleRequests=[];
+ let armedRequestDecision=null;
  function renderScheduleRequestRows(){
   const statusLabel={PENDING:['Pending','amber'],APPROVED:['Approved','green'],DECLINED:['Declined','muted'],WITHDRAWN:['Withdrawn','muted']};
   $('driverScheduleRequestRows').innerHTML=scheduleRequests.map((r,index)=>{
    const days=[...new Set(r.weekdays||[])].sort((a,b)=>a-b).map(day=>DAYS[day]).join(', ');
    const [label,pill]=statusLabel[r.status]||[r.status,'muted'];
    const submitted=r.createdAt?new Date(r.createdAt).toLocaleString('en-US'):'';
-   return `<tr><td><strong class="userLine">${esc(r.driverName||r.driverEmail)}</strong><small class="userCode">${esc(r.userCode||'')} · ${esc(r.driverEmail||'')}</small></td><td><strong style="white-space:nowrap">${esc(timeLabel(r.startTime))}–${esc(timeLabel(r.endTime))}</strong><span class="userLine"><small>${esc(days)}</small></span>${r.notes?`<span class="userLine"><small>Note: ${esc(r.notes)}</small></span>`:''}</td><td><span style="white-space:nowrap">${esc(r.effectiveStartDate)}</span><span class="userLine"><small>${r.effectiveEndDate?`Through ${esc(r.effectiveEndDate)}`:'No end date'}</small></span><span class="userLine"><small>Submitted ${esc(submitted)}</small></span></td><td><span class="pill ${pill}">${label}</span>${r.late?'<span class="pill" style="background:#3a1721;color:#fda29b">LATE</span>':''}${r.decisionNote?`<span class="userLine"><small>${esc(r.decisionNote)}</small></span>`:''}</td><td>${r.status==='PENDING'?`<div class="scheduleActions"><button class="button compact" type="button" data-approve-request="${index}">Approve</button><button class="button compact" type="button" data-decline-request="${index}">Decline</button></div>`:'<small>—</small>'}</td></tr>`;
+   return `<tr><td><strong class="userLine">${esc(r.driverName||r.driverEmail)}</strong><small class="userCode">${esc(r.userCode||'')} · ${esc(r.driverEmail||'')}</small></td><td><strong style="white-space:nowrap">${esc(timeLabel(r.startTime))}–${esc(timeLabel(r.endTime))}</strong><span class="userLine"><small>${esc(days)}</small></span>${r.notes?`<span class="userLine"><small>Note: ${esc(r.notes)}</small></span>`:''}</td><td><span style="white-space:nowrap">${esc(r.effectiveStartDate)}</span><span class="userLine"><small>${r.effectiveEndDate?`Through ${esc(r.effectiveEndDate)}`:'No end date'}</small></span><span class="userLine"><small>Submitted ${esc(submitted)}</small></span></td><td><span class="pill ${pill}">${label}</span>${r.late?'<span class="pill" style="background:#3a1721;color:#fda29b">LATE</span>':''}${r.decisionNote?`<span class="userLine"><small>${esc(r.decisionNote)}</small></span>`:''}</td><td>${r.status==='PENDING'?(armedRequestDecision&&armedRequestDecision.id===r.id?`<div class="scheduleActions"><span>${armedRequestDecision.decision==='APPROVE'?'Approve this request?':'Decline this request?'}</span><button class="button compact" type="button" data-confirm-request-decision="${index}">${armedRequestDecision.decision==='APPROVE'?'Yes, approve':'Yes, decline'}</button><button class="button compact" type="button" data-cancel-request-decision="1">Cancel</button></div>`:`<div class="scheduleActions"><button class="button compact" type="button" data-approve-request="${index}">Approve</button><button class="button compact" type="button" data-decline-request="${index}">Decline</button></div>`):'<small>—</small>'}</td></tr>`;
   }).join('')||'<tr><td colspan="5">No driver schedule requests match this view.</td></tr>';
   const pending=scheduleRequests.filter(r=>r.status==='PENDING').length;
   $('pendingRequestCount').hidden=$('scheduleRequestStatus').value!=='PENDING'||!pending;
@@ -124,15 +125,12 @@
  }
  async function loadScheduleRequests({silent=false}={}){
   if(!$('driverScheduleRequestRows'))return;
-  try{const data=await request(`/api/admin/driver-schedule-requests?status=${encodeURIComponent($('scheduleRequestStatus').value||'PENDING')}`);scheduleRequests=Array.isArray(data.requests)?data.requests:[];renderScheduleRequestRows();if(!silent)message('scheduleRequestMsg','');}
+  try{const data=await request(`/api/admin/driver-schedule-requests?status=${encodeURIComponent($('scheduleRequestStatus').value||'PENDING')}`);scheduleRequests=Array.isArray(data.requests)?data.requests:[];armedRequestDecision=null;renderScheduleRequestRows();if(!silent)message('scheduleRequestMsg','');}
   catch(e){message('scheduleRequestMsg',e.message,true);}
  }
  async function decideScheduleRequest(index,decision){
   const r=scheduleRequests[index];if(!r||r.status!=='PENDING')return;
-  const days=[...new Set(r.weekdays||[])].sort((a,b)=>a-b).map(day=>DAYS[day]).join(', ');
-  const summary=`${r.driverName||r.driverEmail}: ${days}, ${timeLabel(r.startTime)}–${timeLabel(r.endTime)}, from ${r.effectiveStartDate}${r.effectiveEndDate?` through ${r.effectiveEndDate}`:''}${r.late?' (LATE — starts in under 2 weeks)':''}`;
-  if(decision==='APPROVE'&&!confirm(`Approve this schedule request?\n\n${summary}\n\nApproving creates the driver's schedule right away.`))return;
-  if(decision==='DECLINE'&&!confirm(`Decline this schedule request?\n\n${summary}\n\nThe driver keeps their current approved schedule.`))return;
+  armedRequestDecision=null;
   try{
    await request(`/api/admin/driver-schedule-requests/${encodeURIComponent(r.id)}/decision`,{method:'POST',body:JSON.stringify({decision})});
    await loadScheduleRequests({silent:true});await loadDriverSchedule({silent:true});
@@ -140,8 +138,13 @@
   }catch(e){message('scheduleRequestMsg',e.message,true);}
  }
  if($('driverScheduleRequestRows'))$('driverScheduleRequestRows').addEventListener('click',e=>{
-  const approve=e.target.closest('[data-approve-request]');if(approve){decideScheduleRequest(Number(approve.dataset.approveRequest),'APPROVE');return;}
-  const decline=e.target.closest('[data-decline-request]');if(decline)decideScheduleRequest(Number(decline.dataset.declineRequest),'DECLINE');
+  const confirmBtn=e.target.closest('[data-confirm-request-decision]');
+  if(confirmBtn&&armedRequestDecision){decideScheduleRequest(Number(confirmBtn.dataset.confirmRequestDecision),armedRequestDecision.decision);return;}
+  if(e.target.closest('[data-cancel-request-decision]')){armedRequestDecision=null;renderScheduleRequestRows();return;}
+  const approve=e.target.closest('[data-approve-request]');
+  if(approve){const r=scheduleRequests[Number(approve.dataset.approveRequest)];if(r){armedRequestDecision={id:r.id,decision:'APPROVE'};renderScheduleRequestRows();}return;}
+  const decline=e.target.closest('[data-decline-request]');
+  if(decline){const r=scheduleRequests[Number(decline.dataset.declineRequest)];if(r){armedRequestDecision={id:r.id,decision:'DECLINE'};renderScheduleRequestRows();}}
  });
  if($('loadScheduleRequestsBtn'))$('loadScheduleRequestsBtn').addEventListener('click',()=>loadScheduleRequests());
  if($('scheduleRequestStatus'))$('scheduleRequestStatus').addEventListener('change',()=>loadScheduleRequests());
