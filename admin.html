@@ -292,6 +292,22 @@ body.adminFocusMode .sectionTab.focusVisible{display:block;min-height:calc(100vh
               <tbody id="driverScheduleRows"><tr><td colspan="5" style="padding:12px;color:var(--muted)">No schedule loaded.</td></tr></tbody>
             </table>
           </div>
+          <div style="margin-top:24px">
+            <h3>Driver schedule requests</h3>
+            <p style="margin:0 0 12px;color:var(--muted)">Drivers submit availability from their portal (My Schedule). A request never changes availability until you approve it here; approving creates the schedule above with the usual overlap checks. Requests starting in under 2 weeks are flagged LATE.</p>
+            <div class="userSecondaryActions">
+              <div class="formField" style="margin:0"><label for="scheduleRequestStatus">Show</label><select id="scheduleRequestStatus"><option value="PENDING" selected>Pending</option><option value="ALL">All requests</option><option value="APPROVED">Approved</option><option value="DECLINED">Declined</option><option value="WITHDRAWN">Withdrawn</option></select></div>
+              <button class="button" id="loadScheduleRequestsBtn" type="button">Refresh requests</button>
+              <span id="pendingRequestCount" class="pill amber" hidden></span>
+            </div>
+            <div id="scheduleRequestMsg" hidden></div>
+            <div class="tableWrap" style="margin-top:12px">
+              <table class="userTable scheduleTable" aria-label="Driver schedule requests">
+                <thead><tr><th>Driver</th><th>Days / shift</th><th>Effective dates</th><th>Status</th><th>Actions</th></tr></thead>
+                <tbody id="driverScheduleRequestRows"><tr><td colspan="5" style="padding:12px;color:var(--muted)">No requests loaded.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </div>
     </details>

@@ -360,7 +360,7 @@
     }
     scheduleTripSync();
   }
-  $$('.navBtn').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.view)));
+  $$('.navBtn[data-view]').forEach(b=>b.addEventListener('click',()=>showView(b.dataset.view)));
   $('#focusToggleBtn')?.addEventListener('click',()=>{
     const v=$('.view.active');
     if(!v)return;
