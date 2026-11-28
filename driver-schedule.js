@@ -11,7 +11,7 @@
   const tok = () => sessionStorage.getItem('nexusAccessToken') || localStorage.getItem('nexusAccessToken');
   const headers = () => ({ authorization: `Bearer ${tok()}`, 'content-type': 'application/json' });
   const DAYS = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  let state = { today: '', minRegularDate: '', requests: [], editingId: null };
+  let state = { today: '', minRegularDate: '', requests: [], editingId: null, armedWithdrawId: null };
 
   async function api(path, options = {}) {
     const r = await fetch(path, { headers: headers(), cache: 'no-store', ...options });
@@ -60,12 +60,14 @@
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">${statusPill(r)}${r.late ? '<span class="pill red">Late — under 2 weeks</span>' : ''}</div>
         ${r.notes ? `<p class="meta" style="margin:8px 0 0">Your note: ${esc(r.notes)}</p>` : ''}
         ${r.status === 'DECLINED' && r.decisionNote ? `<p class="meta" style="margin:8px 0 0">Dispatch note: ${esc(r.decisionNote)}</p>` : ''}
-        ${r.status === 'PENDING' ? `<div class="actions"><button type="button" class="btn ghost sm" data-edit-request="${esc(r.id)}">Edit</button><button type="button" class="btn danger sm" data-withdraw-request="${esc(r.id)}">Withdraw</button></div>` : ''}
+        ${r.status === 'PENDING' ? (state.armedWithdrawId === r.id
+          ? `<div class="actions"><span>Withdraw this request?</span><button type="button" class="btn danger sm" data-confirm-withdraw="${esc(r.id)}">Yes, withdraw</button><button type="button" class="btn ghost sm" data-cancel-withdraw="1">Keep</button></div>`
+          : `<div class="actions"><button type="button" class="btn ghost sm" data-edit-request="${esc(r.id)}">Edit</button><button type="button" class="btn danger sm" data-withdraw-request="${esc(r.id)}">Withdraw</button></div>`) : ''}
       </div>`).join('') : '<p class="empty">No requests yet.</p>';
   }
   async function load() {
     const data = await api('/api/driver/schedule-requests');
-    state.today = data.today; state.minRegularDate = data.minRegularDate; state.requests = data.requests || [];
+    state.today = data.today; state.minRegularDate = data.minRegularDate; state.requests = data.requests || []; state.armedWithdrawId = null;
     $('#ruleDates').textContent = `Today is ${dateLabel(data.today)}. For a regular (not late) request, pick a first day on or after ${dateLabel(data.minRegularDate)}.`;
     const from = $('#effectiveFrom');
     from.min = data.today;
@@ -118,6 +120,21 @@
   $('#requestList').addEventListener('click', async (e) => {
     const edit = e.target.closest('[data-edit-request]');
     const withdraw = e.target.closest('[data-withdraw-request]');
+    const confirmWithdraw = e.target.closest('[data-confirm-withdraw]');
+    const cancelWithdraw = e.target.closest('[data-cancel-withdraw]');
+    if (cancelWithdraw) { state.armedWithdrawId = null; renderRequests(); return; }
+    if (withdraw) { state.armedWithdrawId = withdraw.dataset.withdrawRequest; renderRequests(); return; }
+    if (confirmWithdraw) {
+      const btn = confirmWithdraw;
+      btn.disabled = true;
+      try {
+        await api(`/api/driver/schedule-requests/${encodeURIComponent(btn.dataset.confirmWithdraw)}`, { method: 'DELETE' });
+        if (state.editingId === btn.dataset.confirmWithdraw) resetForm();
+        state.armedWithdrawId = null;
+        await load();
+      } catch (err) { formMsg(err.message, 'err'); state.armedWithdrawId = null; renderRequests(); }
+      return;
+    }
     if (edit) {
       const r = state.requests.find((x) => x.id === edit.dataset.editRequest);
       if (!r) return;
@@ -127,16 +144,6 @@
       $('#editingBanner').hidden = false;
       formMsg('');
       $('#requestForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-    if (withdraw) {
-      if (!confirm('Withdraw this schedule request? Dispatch will no longer see it as pending.')) return;
-      withdraw.disabled = true;
-      try {
-        await api(`/api/driver/schedule-requests/${encodeURIComponent(withdraw.dataset.withdrawRequest)}`, { method: 'DELETE' });
-        if (state.editingId === withdraw.dataset.withdrawRequest) resetForm();
-        await load();
-      } catch (err) { formMsg(err.message, 'err'); }
-      finally { withdraw.disabled = false; }
     }
   });
   $('#requestForm').addEventListener('submit', async (e) => {
