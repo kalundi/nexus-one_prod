@@ -6,6 +6,14 @@ Every database account receives a permanent random ID such as **N4827** when cre
 
 Roles determine permissions and available experiences. Operational functions describe responsibilities (for example Driving, Patient care, Dispatch or Billing); checking a function does not grant a privileged role. Existing approved extra roles remain available through the access-request workflow.
 
+## Driver-submitted schedule requests
+
+Drivers submit their own availability at `/driver-schedule.html` (linked from the driver app's Schedule nav item and its DriveFlex panel). A submission is a row in `driver_schedule_requests` (migration 102.001) with status PENDING; it never affects booking, Dispatch or automatic assignment. The driver can edit or withdraw only their own pending request, and identity always comes from the session — never from a client-supplied driver id.
+
+- **Two-week rule:** a request whose effective start is less than 14 days out (Eastern Time) is accepted but flagged `late` for dispatch; the page shows the earliest regular start date.
+- **Overlap:** a request may not overlap the driver's own active schedules or their other pending requests; approval re-checks overlap against active coverage.
+- **Approval:** Administration → User management → Schedules → "Driver schedule requests" lists pending requests. Approve creates the real `employee_shifts` coverage (same insert and overlap validation as direct admin entry) and records the created shift ids on the request; Decline marks it declined. Both record who decided and when. The existing admin direct-entry flow is unchanged.
+
 ## Driver coverage
 
 Schedules use Eastern Time. Select a driver, start/end time, weekdays, effective start and optional end date. Shifts end later on the same day; use separate daily shifts for coverage across midnight.

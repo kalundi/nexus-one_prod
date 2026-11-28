@@ -112,6 +112,98 @@ function createUserManager({query,getPool,requireUser,audit}){
   await audit('EMPLOYEE',result.employeeId,body.active?'SCHEDULE_ACTIVATED':'SCHEDULE_DEACTIVATED',{...result,by:me.user_code||me.email});
   return json(200,{ok:true,...result});
  }
+ const MIN_ADVANCE_DAYS=14;
+ function addDays(dateStr,days){const d=new Date(`${dateStr}T12:00:00Z`);d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);}
+ function mapScheduleRequest(r){return {id:String(r.id),driverId:String(r.user_id),driverName:r.display_name||'',driverEmail:r.email||'',userCode:r.user_code||'',weekdays:(r.weekdays||[]).map(Number),startTime:String(r.start_time).slice(0,5),endTime:String(r.end_time).slice(0,5),effectiveStartDate:dateValue(r.effective_start_date),effectiveEndDate:r.effective_end_date?dateValue(r.effective_end_date):null,status:r.status,late:!!r.late,notes:r.notes||'',decisionNote:r.decision_note||'',decidedBy:r.decided_by||'',decidedAt:r.decided_at||null,approvedShiftIds:r.approved_shift_ids||[],createdAt:r.created_at,updatedAt:r.updated_at};}
+ async function ownEmployee(q,me){
+  const user=(await q('SELECT * FROM users WHERE id=$1',[me.id])).rows[0];
+  if(!user)throw Object.assign(new Error('Account not found.'),{statusCode:404});
+  return {user,employee:await ensureEmployee(q,user)};
+ }
+ async function activeShiftOverlap(q,employeeId,spec){
+  return (await q(`SELECT 1 FROM employee_shifts WHERE employee_id=$1 AND assignment_role='DRIVER' AND active=true
+   AND weekday_iso=ANY($2::int[]) AND start_time < $4::time AND end_time > $3::time
+   AND effective_start_date <= COALESCE($6::date,'infinity'::date) AND COALESCE(effective_end_date,'infinity'::date) >= $5::date LIMIT 1`,[employeeId,spec.weekdays,spec.startTime,spec.endTime,spec.effectiveStartDate,spec.effectiveEndDate])).rows.length>0;
+ }
+ async function requestConflict(q,employeeId,spec,excludeRequestId){
+  if(await activeShiftOverlap(q,employeeId,spec))return 'This overlaps one of your approved schedules. Choose another time, or ask dispatch to change the approved schedule.';
+  const pending=await q(`SELECT 1 FROM driver_schedule_requests WHERE employee_id=$1 AND status='PENDING' AND ($7='' OR id::text<>$7)
+   AND weekdays && $2::int[] AND start_time < $4::time AND end_time > $3::time
+   AND effective_start_date <= COALESCE($6::date,'infinity'::date) AND COALESCE(effective_end_date,'infinity'::date) >= $5::date LIMIT 1`,[employeeId,spec.weekdays,spec.startTime,spec.endTime,spec.effectiveStartDate,spec.effectiveEndDate,excludeRequestId||'']);
+  if(pending.rows.length)return 'This overlaps another schedule request you already have pending. Edit or withdraw that request first.';
+  return null;
+ }
+ async function myScheduleRequests(me){
+  const clock=operatingClock(),minRegularDate=addDays(clock.date,MIN_ADVANCE_DAYS);
+  const employee=(await query('SELECT * FROM employees WHERE user_id=$1 ORDER BY created_at LIMIT 1',[me.id])).rows[0];
+  let requests=[],approvedSchedules=[];
+  if(employee){
+   const rr=await query(`SELECT r.*,u.display_name,u.email,u.user_code FROM driver_schedule_requests r JOIN users u ON u.id=r.user_id WHERE r.user_id=$1 ORDER BY r.created_at DESC LIMIT 100`,[me.id]);
+   requests=rr.rows.map(mapScheduleRequest);
+   const sr=await query(`SELECT es.id AS shift_id,es.weekday_iso,es.start_time::text,es.end_time::text,es.effective_start_date,es.effective_end_date,es.active FROM employee_shifts es WHERE es.employee_id=$1 AND es.assignment_role='DRIVER' ORDER BY es.effective_start_date DESC,es.weekday_iso,es.start_time LIMIT 500`,[employee.id]);
+   approvedSchedules=sr.rows.map(r=>({...r,effective_start_date:dateValue(r.effective_start_date),effective_end_date:r.effective_end_date?dateValue(r.effective_end_date):null}));
+  }
+  return json(200,{today:clock.date,minRegularDate,minAdvanceDays:MIN_ADVANCE_DAYS,requests,approvedSchedules});
+ }
+ async function submitScheduleRequest(body,me,requestId){
+  const spec=parseSchedule(body),notes=clean(body.notes).slice(0,500);
+  const saved=await transaction(async q=>{
+   const {user,employee}=await ownEmployee(q,me);
+   await q('SELECT id FROM employees WHERE id=$1 FOR UPDATE',[employee.id]);
+   if(requestId){
+    const current=(await q('SELECT * FROM driver_schedule_requests WHERE id::text=$1 AND user_id=$2 FOR UPDATE',[requestId,me.id])).rows[0];
+    if(!current)throw Object.assign(new Error('Schedule request not found.'),{statusCode:404});
+    if(current.status!=='PENDING')throw Object.assign(new Error('Only a pending request can be changed. This one has already been decided.'),{statusCode:409});
+   }
+   const conflict=await requestConflict(q,employee.id,spec,requestId);
+   if(conflict)throw Object.assign(new Error(conflict),{statusCode:409});
+   const late=spec.effectiveStartDate<addDays(operatingClock().date,MIN_ADVANCE_DAYS);
+   const row=requestId
+    ?(await q(`UPDATE driver_schedule_requests SET weekdays=$2,start_time=$3::time,end_time=$4::time,effective_start_date=$5::date,effective_end_date=$6::date,late=$7,notes=$8,updated_at=now() WHERE id::text=$1 RETURNING *`,[requestId,spec.weekdays,spec.startTime,spec.endTime,spec.effectiveStartDate,spec.effectiveEndDate,late,notes||null])).rows[0]
+    :(await q(`INSERT INTO driver_schedule_requests(user_id,employee_id,weekdays,start_time,end_time,effective_start_date,effective_end_date,late,notes) VALUES($1,$2,$3,$4::time,$5::time,$6::date,$7::date,$8,$9) RETURNING *`,[user.id,employee.id,spec.weekdays,spec.startTime,spec.endTime,spec.effectiveStartDate,spec.effectiveEndDate,late,notes||null])).rows[0];
+   return {...row,display_name:user.display_name,email:user.email,user_code:user.user_code};
+  });
+  await audit('USER',String(me.id),requestId?'SCHEDULE_REQUEST_UPDATED':'SCHEDULE_REQUEST_SUBMITTED',{requestId:String(saved.id),...spec,late:!!saved.late,by:me.user_code||me.email});
+  return json(requestId?200:201,{ok:true,request:mapScheduleRequest(saved)});
+ }
+ async function withdrawScheduleRequest(requestId,me){
+  const updated=(await query(`UPDATE driver_schedule_requests SET status='WITHDRAWN',updated_at=now() WHERE id::text=$1 AND user_id=$2 AND status='PENDING' RETURNING id`,[requestId,me.id])).rows[0];
+  if(!updated)return json(404,{error:'Pending schedule request not found.'});
+  await audit('USER',String(me.id),'SCHEDULE_REQUEST_WITHDRAWN',{requestId,by:me.user_code||me.email});
+  return json(200,{ok:true,id:requestId,status:'WITHDRAWN'});
+ }
+ async function listScheduleRequests(event){
+  const params=event.queryStringParameters||{},status=clean(params.status||'PENDING').toUpperCase();
+  if(!['PENDING','APPROVED','DECLINED','WITHDRAWN','ALL'].includes(status))return json(400,{error:'Choose a valid request status.'});
+  const rows=await query(`SELECT r.*,u.display_name,u.email,u.user_code FROM driver_schedule_requests r JOIN users u ON u.id=r.user_id
+   WHERE ($1='ALL' OR r.status=$1) ORDER BY CASE WHEN r.status='PENDING' THEN 0 ELSE 1 END,r.created_at DESC LIMIT 500`,[status]);
+  return json(200,{requests:rows.rows.map(mapScheduleRequest)});
+ }
+ async function decideScheduleRequest(requestId,body,me){
+  const decision=clean(body.decision).toUpperCase();
+  if(!['APPROVE','DECLINE'].includes(decision))return json(400,{error:'Choose Approve or Decline.'});
+  const decisionNote=clean(body.note).slice(0,500),by=me.user_code||me.email;
+  const decided=await transaction(async q=>{
+   const request=(await q('SELECT * FROM driver_schedule_requests WHERE id::text=$1 FOR UPDATE',[requestId])).rows[0];
+   if(!request)throw Object.assign(new Error('Schedule request not found.'),{statusCode:404});
+   if(request.status!=='PENDING')throw Object.assign(new Error('This request has already been decided.'),{statusCode:409});
+   if(decision==='DECLINE')return {...(await q(`UPDATE driver_schedule_requests SET status='DECLINED',decision_note=$2,decided_by=$3,decided_at=now(),updated_at=now() WHERE id=$1 RETURNING *`,[request.id,decisionNote||null,by])).rows[0]};
+   const user=(await q('SELECT * FROM users WHERE id=$1 FOR UPDATE',[request.user_id])).rows[0];
+   if(!user)throw Object.assign(new Error('Driver account not found.'),{statusCode:404});
+   const employee=await ensureEmployee(q,user);
+   const spec={weekdays:(request.weekdays||[]).map(Number),startTime:String(request.start_time).slice(0,5),endTime:String(request.end_time).slice(0,5),effectiveStartDate:dateValue(request.effective_start_date),effectiveEndDate:request.effective_end_date?dateValue(request.effective_end_date):null};
+   if(await activeShiftOverlap(q,employee.id,spec))throw Object.assign(new Error('This request now overlaps an approved schedule for this driver. Decline it, or adjust the approved schedule first.'),{statusCode:409});
+   const created=[];
+   for(const day of spec.weekdays){created.push((await q(`INSERT INTO employee_shifts(employee_id,assignment_role,weekday_iso,start_time,end_time,effective_start_date,effective_end_date,active,notes)
+    VALUES($1,'DRIVER',$2,$3::time,$4::time,$5::date,$6::date,true,$7)
+    ON CONFLICT(employee_id,assignment_role,weekday_iso,start_time,end_time,effective_start_date)
+    DO UPDATE SET active=true,effective_end_date=EXCLUDED.effective_end_date,notes=EXCLUDED.notes,updated_at=now() RETURNING *`,[employee.id,day,spec.startTime,spec.endTime,spec.effectiveStartDate,spec.effectiveEndDate,`Driver schedule request approved by ${by}`])).rows[0]);}
+   const updated=(await q(`UPDATE driver_schedule_requests SET status='APPROVED',decision_note=$2,decided_by=$3,decided_at=now(),approved_shift_ids=$4,updated_at=now() WHERE id=$1 RETURNING *`,[request.id,decisionNote||null,by,created.map(r=>String(r.id))])).rows[0];
+   return {...updated,display_name:user.display_name,email:user.email,user_code:user.user_code};
+  });
+  await audit('USER',String(decided.user_id),decision==='APPROVE'?'SCHEDULE_REQUEST_APPROVED':'SCHEDULE_REQUEST_DECLINED',{requestId,by});
+  return json(200,{ok:true,request:mapScheduleRequest(decided)});
+ }
  async function updateUser(key,body,me){
   const allowed=['name','phone','role','scopeId','additionalFacilityCodes','functions','active'];
   if(!allowed.some(k=>Object.hasOwn(body,k)))return json(400,{error:'No account changes supplied.'});
@@ -184,6 +276,12 @@ function createUserManager({query,getPool,requireUser,audit}){
    }
    return json(200,{userCode:me.user_code,available:!!shift?.employee_active,mockPracticeAvailable,...(mockPracticeAvailable?{mockPracticeLabel:'Mock troubleshooting available anytime'}:{}),date:clock.date,time:clock.time,timezone:'America/New_York',shift:shift?{startTime:String(shift.start_time).slice(0,5),endTime:String(shift.end_time).slice(0,5)}:null});
   }
+  if(p[0]==='driver'&&p[1]==='schedule-requests'){
+   if(p.length===2&&method==='GET'){const me=await requireUser(bearer(event),['DRIVER','ADMIN']);return myScheduleRequests(me);}
+   if(p.length===2&&method==='POST'){const me=await requireUser(bearer(event),['DRIVER']);return submitScheduleRequest(parseBody(event),me,null);}
+   if(p.length===3&&method==='PATCH'){const me=await requireUser(bearer(event),['DRIVER']);return submitScheduleRequest(parseBody(event),me,decodeURIComponent(p[2]));}
+   if(p.length===3&&method==='DELETE'){const me=await requireUser(bearer(event),['DRIVER']);return withdrawScheduleRequest(decodeURIComponent(p[2]),me);}
+  }
   if(p[0]!=='admin')return null;
   if(p[1]==='users'&&p.length===4&&p[3]==='demo-password'&&method==='POST'){
    const me=await requireUser(bearer(event),['ADMIN']);
@@ -196,6 +294,14 @@ function createUserManager({query,getPool,requireUser,audit}){
    if(method==='GET')return schedules(event);
    if(method==='POST')return saveSchedule(parseBody(event),me);
    if(method==='PATCH')return toggleSchedule(parseBody(event),me);
+  }
+  if(p[1]==='driver-schedule-requests'&&p.length===2&&method==='GET'){
+   await requireUser(bearer(event),['ADMIN','DISPATCHER']);
+   return listScheduleRequests(event);
+  }
+  if(p[1]==='driver-schedule-requests'&&p.length===4&&p[3]==='decision'&&method==='POST'){
+   const me=await requireUser(bearer(event),['ADMIN']);
+   return decideScheduleRequest(decodeURIComponent(p[2]),parseBody(event),me);
   }
   if(p[1]==='users'&&method==='GET'&&p.length===2){
    await requireUser(bearer(event),['ADMIN']);

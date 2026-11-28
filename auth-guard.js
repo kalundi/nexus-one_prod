@@ -9,6 +9,7 @@
     '/dispatch.html':['DISPATCHER','ADMIN'],
     '/driveflex-dispatch.html':['DISPATCHER','ADMIN'],
     '/driver-app.html':['DRIVER','DISPATCHER','ADMIN'],
+    '/driver-schedule.html':['DRIVER','DISPATCHER','ADMIN'],
     '/fleet.html':['DISPATCHER','ADMIN'],
     '/billing.html':['BILLING','ADMIN'],
     '/qa.html':['QA','ADMIN'],

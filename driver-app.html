@@ -77,7 +77,7 @@ a{color:#7fc1ff;text-decoration:none}
 @keyframes logoPop{0%{transform:scale(1) rotate(0deg)}15%{transform:scale(1.28) rotate(-4deg)}30%{transform:scale(1.35) rotate(4deg)}50%{transform:scale(1.25) rotate(-2deg)}70%{transform:scale(1.12) rotate(1.5deg)}85%{transform:scale(1.05) rotate(-0.5deg)}100%{transform:scale(1) rotate(0deg)}}
 
 /* Bottom nav */
-.bottomNav{position:fixed;bottom:8px;left:50%;transform:translateX(-50%);width:min(500px,calc(100% - 18px));background:rgba(10,25,46,.92);border:1px solid rgba(159,199,240,.2);display:grid;grid-template-columns:repeat(4,1fr);padding:0 0 var(--safe-bottom);z-index:50;box-shadow:0 18px 34px rgba(2,8,18,.48);backdrop-filter:blur(14px);border-radius:18px}
+.bottomNav{position:fixed;bottom:8px;left:50%;transform:translateX(-50%);width:min(500px,calc(100% - 18px));background:rgba(10,25,46,.92);border:1px solid rgba(159,199,240,.2);display:grid;grid-template-columns:repeat(5,1fr);padding:0 0 var(--safe-bottom);z-index:50;box-shadow:0 18px 34px rgba(2,8,18,.48);backdrop-filter:blur(14px);border-radius:18px}
 .navBtn{border:0;background:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:10px 4px 8px;font:700 var(--text-xs)/1 Sora,sans-serif;color:var(--muted);cursor:pointer;min-height:56px;letter-spacing:.04em;text-transform:uppercase;-webkit-tap-highlight-color:transparent}
 .navBtn svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .navBtn.active{color:#ffffff;background:linear-gradient(135deg,rgba(79,167,255,.28),rgba(239,61,47,.26));border-radius:12px}
@@ -343,6 +343,7 @@ a{color:#7fc1ff;text-decoration:none}
         <p data-df-details style="color:var(--muted)"></p>
         <div style="display:flex;flex-wrap:wrap;gap:10px">
           <button type="button" class="btn ghost sm" data-df-refresh>Refresh schedule</button>
+          <a class="btn ghost sm" href="/driver-schedule.html" style="text-decoration:none;display:inline-flex;align-items:center">Enter / update my schedule</a>
         </div>
         <h3>Open shifts</h3><div data-df-open-shifts aria-live="polite">Loading open shifts…</div>
         <small style="display:block;margin-top:10px;color:var(--muted)">This overview does not change assigned shifts. Additional shifts must be approved by Nexus dispatch.</small>
@@ -760,6 +761,10 @@ a{color:#7fc1ff;text-decoration:none}
     </div>
     Trips
   </button>
+  <a class="navBtn" href="/driver-schedule.html" style="text-decoration:none" aria-label="My schedule — submit or update my availability">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+    Schedule
+  </a>
   <button class="navBtn" data-view="endView">
     <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
     Sign Out

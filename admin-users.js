@@ -109,5 +109,41 @@
  });
  $('scheduleDriverEmail').addEventListener('change',()=>{resetSchedule();loadDriverSchedule();});
  $('showInactiveSchedules').addEventListener('change',()=>loadDriverSchedule());$('newDriverScheduleBtn').addEventListener('click',resetSchedule);$('loadDriverScheduleBtn').addEventListener('click',()=>loadDriverSchedule());
- resetSchedule();window.NexusUserManager={loadUsers,loadDriverSchedule,renderDriverScheduleRows};
+ let scheduleRequests=[];
+ function renderScheduleRequestRows(){
+  const statusLabel={PENDING:['Pending','amber'],APPROVED:['Approved','green'],DECLINED:['Declined','muted'],WITHDRAWN:['Withdrawn','muted']};
+  $('driverScheduleRequestRows').innerHTML=scheduleRequests.map((r,index)=>{
+   const days=[...new Set(r.weekdays||[])].sort((a,b)=>a-b).map(day=>DAYS[day]).join(', ');
+   const [label,pill]=statusLabel[r.status]||[r.status,'muted'];
+   const submitted=r.createdAt?new Date(r.createdAt).toLocaleString('en-US'):'';
+   return `<tr><td><strong class="userLine">${esc(r.driverName||r.driverEmail)}</strong><small class="userCode">${esc(r.userCode||'')} · ${esc(r.driverEmail||'')}</small></td><td><strong style="white-space:nowrap">${esc(timeLabel(r.startTime))}–${esc(timeLabel(r.endTime))}</strong><span class="userLine"><small>${esc(days)}</small></span>${r.notes?`<span class="userLine"><small>Note: ${esc(r.notes)}</small></span>`:''}</td><td><span style="white-space:nowrap">${esc(r.effectiveStartDate)}</span><span class="userLine"><small>${r.effectiveEndDate?`Through ${esc(r.effectiveEndDate)}`:'No end date'}</small></span><span class="userLine"><small>Submitted ${esc(submitted)}</small></span></td><td><span class="pill ${pill}">${label}</span>${r.late?'<span class="pill" style="background:#3a1721;color:#fda29b">LATE</span>':''}${r.decisionNote?`<span class="userLine"><small>${esc(r.decisionNote)}</small></span>`:''}</td><td>${r.status==='PENDING'?`<div class="scheduleActions"><button class="button compact" type="button" data-approve-request="${index}">Approve</button><button class="button compact" type="button" data-decline-request="${index}">Decline</button></div>`:'<small>—</small>'}</td></tr>`;
+  }).join('')||'<tr><td colspan="5">No driver schedule requests match this view.</td></tr>';
+  const pending=scheduleRequests.filter(r=>r.status==='PENDING').length;
+  $('pendingRequestCount').hidden=$('scheduleRequestStatus').value!=='PENDING'||!pending;
+  $('pendingRequestCount').textContent=pending?`${pending} awaiting review`:'';
+ }
+ async function loadScheduleRequests({silent=false}={}){
+  if(!$('driverScheduleRequestRows'))return;
+  try{const data=await request(`/api/admin/driver-schedule-requests?status=${encodeURIComponent($('scheduleRequestStatus').value||'PENDING')}`);scheduleRequests=Array.isArray(data.requests)?data.requests:[];renderScheduleRequestRows();if(!silent)message('scheduleRequestMsg','');}
+  catch(e){message('scheduleRequestMsg',e.message,true);}
+ }
+ async function decideScheduleRequest(index,decision){
+  const r=scheduleRequests[index];if(!r||r.status!=='PENDING')return;
+  const days=[...new Set(r.weekdays||[])].sort((a,b)=>a-b).map(day=>DAYS[day]).join(', ');
+  const summary=`${r.driverName||r.driverEmail}: ${days}, ${timeLabel(r.startTime)}–${timeLabel(r.endTime)}, from ${r.effectiveStartDate}${r.effectiveEndDate?` through ${r.effectiveEndDate}`:''}${r.late?' (LATE — starts in under 2 weeks)':''}`;
+  if(decision==='APPROVE'&&!confirm(`Approve this schedule request?\n\n${summary}\n\nApproving creates the driver's schedule right away.`))return;
+  if(decision==='DECLINE'&&!confirm(`Decline this schedule request?\n\n${summary}\n\nThe driver keeps their current approved schedule.`))return;
+  try{
+   await request(`/api/admin/driver-schedule-requests/${encodeURIComponent(r.id)}/decision`,{method:'POST',body:JSON.stringify({decision})});
+   await loadScheduleRequests({silent:true});await loadDriverSchedule({silent:true});
+   message('scheduleRequestMsg',decision==='APPROVE'?'Request approved. The schedule is now live for this driver.':'Request declined. The driver was not scheduled.');
+  }catch(e){message('scheduleRequestMsg',e.message,true);}
+ }
+ if($('driverScheduleRequestRows'))$('driverScheduleRequestRows').addEventListener('click',e=>{
+  const approve=e.target.closest('[data-approve-request]');if(approve){decideScheduleRequest(Number(approve.dataset.approveRequest),'APPROVE');return;}
+  const decline=e.target.closest('[data-decline-request]');if(decline)decideScheduleRequest(Number(decline.dataset.declineRequest),'DECLINE');
+ });
+ if($('loadScheduleRequestsBtn'))$('loadScheduleRequestsBtn').addEventListener('click',()=>loadScheduleRequests());
+ if($('scheduleRequestStatus'))$('scheduleRequestStatus').addEventListener('change',()=>loadScheduleRequests());
+ resetSchedule();loadScheduleRequests({silent:true});window.NexusUserManager={loadUsers,loadDriverSchedule,renderDriverScheduleRows,loadScheduleRequests};
 })();
