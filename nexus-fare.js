@@ -272,6 +272,22 @@
     const total=roundMoney(fullFare*(1-Number(discountPct)/100));
     return {fullFare,total,memberSavings:roundMoney(fullFare-total)};
   }
+  function resolveRateSet(booking={}){
+    // Competitive (government / institutional bid) rate-set selection.
+    // An explicit per-trip rateSet always wins. Otherwise the competitive
+    // set is auto-selected for institutional payers: trips booked under a
+    // facility account, facility-payer trips, and DORS (Maryland
+    // Division of Rehabilitation Services) broker/submitter trips.
+    // Everyone else — individuals and private-pay — stays on standard.
+    const explicit=String(booking.rateSet??booking.rate_set??'').trim().toLowerCase();
+    if(explicit==='gov'||explicit==='standard')return explicit;
+    const source=String(booking.bookingSource||booking.booking_source||'').trim().toUpperCase();
+    const payer=String(booking.payerType||booking.payer_type||'').trim().toUpperCase();
+    if(booking.facilityId||booking.facility_id||source==='FACILITY'||payer==='FACILITY')return 'gov';
+    const institutionText=[booking.brokerCompanyName,booking.broker_company_name,booking.submitterEntity,booking.submitter_entity].filter(Boolean).join(' ');
+    if(/\bdors\b|rehabilitation/i.test(institutionText))return 'gov';
+    return 'standard';
+  }
   function calculateBooking(booking,inputs,settings){
     if(inputs.fuelProfile&&(normalizeService(booking.service)!=='ambulatory'||!Object.prototype.hasOwnProperty.call(fuelProfiles,inputs.fuelProfile)||['ambulance','bus'].includes(inputs.fuelProfile)))throw Error('Invalid Ambulatory vehicle fuel profile');
     for(const key of ['miles','durationMinutes','trafficDurationMinutes','stopWaitMinutes','discountPct']){
@@ -280,7 +296,14 @@
     if(![0,5,10].includes(Number(inputs.discountPct)))throw Error('Booking savings must be 0%, 5% or 10%');
     if(!Array.isArray(inputs.deadheadSegments)||inputs.deadheadSegments.length<2||inputs.deadheadSegments.some(value=>value==null||value===''||!Number.isFinite(Number(value))||Number(value)<0))throw Error('Verified empty-mile segments are required');
     const service=String(booking.service||'').trim().toLowerCase();
-    const rate=settings?.pricing?.[service];
+    // Rate-set selection: 'gov' swaps in the competitive pricing table and
+    // its fare rules (no deadhead, no fuel surcharge, no percentage
+    // premiums) when the platform settings carry them. Without a gov set
+    // in settings, every booking prices exactly as before.
+    const rateSet=resolveRateSet(booking);
+    const useGov=rateSet==='gov'&&settings?.pricingGov&&typeof settings.pricingGov==='object';
+    const effectiveSettings=useGov?{...settings,pricing:settings.pricingGov,fareRules:settings.fareRulesGov||settings.fareRules||{}}:settings;
+    const rate=effectiveSettings?.pricing?.[service];
     if(!rate)throw Error('Current service pricing is unavailable');
     // Normalize every date the fare math reads, once, up front. Bookings arrive
     // with dates in many shapes — ISO strings, US numeric forms, month names,
@@ -292,7 +315,7 @@
     const returnDateISO=bookingDate(booking.returnTripDate);
     const pickup=scheduledEpoch(bookingDateISO,booking.time);
     if(!Number.isFinite(pickup))throw Error('Pickup date and time are required');
-    const travel=serviceTravel(inputs.passengerLegs?.[0]||inputs,service,settings.fareRules||{});
+    const travel=serviceTravel(inputs.passengerLegs?.[0]||inputs,service,effectiveSettings.fareRules||{});
     const appointments=inputs.stopAppointmentTimes||[];
     const stopWait=appointments.length>1&&travel.stopScheduledMinutes.length===appointments.length?appointments.slice(0,-1).reduce((sum,time,index)=>{
       const arrival=scheduledEpoch(appointmentDateISO,time);
@@ -312,14 +335,14 @@
       returnWait=Math.max(0,Math.round((returnAt-arrival)/60000));
     }
     const timing=typeof module==='object'&&module.exports?require('./nexus-trip-timing.js'):globalThis.NexusTripTiming;
-    const timingPlan=settings.fareRules?.smartTiming?.enabled&&timing?timing.plan(booking,inputs,settings):null;
+    const timingPlan=effectiveSettings.fareRules?.smartTiming?.enabled&&timing?timing.plan(booking,inputs,effectiveSettings):null;
     const plannedPickup=timingPlan?timing.localParts(timingPlan.crewArrivalAt):null;
-    const result=calculate({service,vehicleUnit:booking.vehicleUnit,fuelProfile:inputs.fuelProfile,rate,rules:settings.fareRules||{},timingPlan,miles:Number(inputs.miles),date:plannedPickup?.date||bookingDateISO,time:plannedPickup?.time||booking.time,tripType:booking.tripType,
+    const result=calculate({service,vehicleUnit:booking.vehicleUnit,fuelProfile:inputs.fuelProfile,rate,rules:effectiveSettings.fareRules||{},timingPlan,miles:Number(inputs.miles),date:plannedPickup?.date||bookingDateISO,time:plannedPickup?.time||booking.time,tripType:booking.tripType,
       returnDate:returnDateISO,returnTime:booking.returnTripTime,
       waitMinutes:stopWait+returnWait,
       metrics:{durationMinutes:Number(inputs.durationMinutes),trafficDurationMinutes:Number(inputs.trafficDurationMinutes),passengerLegs:inputs.passengerLegs,deadheadRoutes:inputs.deadheadRoutes,deadheadSegments:inputs.deadheadSegments.map(Number),returnTimePending:booking.returnTimePending}});
     const savings=applySavings(result.total,inputs.discountPct);
-    return {...result,returnTimePending:!!booking.returnTimePending,discountPct:Number(inputs.discountPct),discountAmount:savings.memberSavings,discountedTotal:savings.total};
+    return {...result,rateSet:useGov?'gov':'standard',returnTimePending:!!booking.returnTimePending,discountPct:Number(inputs.discountPct),discountAmount:savings.memberSavings,discountedTotal:savings.total};
   }
   function durationMinutes(text){
     const value=String(text||'');
@@ -480,5 +503,5 @@
     const fare=calculateBooking(normalized,inputs,settings);
     return {...fare,inputs};
   }
-  return {calculate,calculateBooking,calculateEstimate,resolveTripSchedule,resolveBookingInputs,routeMatchesBooking,getWaitingCharge,applySavings,roundMoney,scheduledEpoch,getPremiumRateReason,travelPolicy,serviceTravel,formatTravelMinutes,fuelPolicy,fuelProfiles};
+  return {calculate,calculateBooking,calculateEstimate,resolveRateSet,resolveTripSchedule,resolveBookingInputs,routeMatchesBooking,getWaitingCharge,applySavings,roundMoney,scheduledEpoch,getPremiumRateReason,travelPolicy,serviceTravel,formatTravelMinutes,fuelPolicy,fuelProfiles};
 });

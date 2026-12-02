@@ -88,6 +88,13 @@ async function claimFlightLookup(event){
   RETURNING request_count`,[ipHash]);
  return Number(result.rows[0]?.request_count||0)<=10;
 }
+let bookingRateSetSchemaPromise=null;
+function ensureBookingRateSetSchema(){
+ if(bookingRateSetSchemaPromise)return bookingRateSetSchemaPromise;
+ bookingRateSetSchemaPromise=query('ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rate_set text')
+  .catch(error=>{bookingRateSetSchemaPromise=null;throw error});
+ return bookingRateSetSchemaPromise;
+}
 let bookingFlightSchemaPromise=null;
 function ensureBookingFlightSchema(){
  if(bookingFlightSchemaPromise)return bookingFlightSchemaPromise;
@@ -437,10 +444,12 @@ async function createBookingFromBrokerRequest(requestBody,requestRow){
  const payload=buildBrokerBookingPayload(requestRow||{},requestBody||{},bookingReference);
  payload.booking_source=normalizeBookingSource(payload.booking_source);
  let brokerNotes=upsertAppointmentNote(payload.notes||'',payload.trip_time||'');
- const fare=NexusFare.calculateEstimate({service:payload.service,date:payload.trip_date,time:payload.pickup_time,appointmentTime:payload.trip_time,createdAt:requestRow?.created_at||new Date().toISOString(),bookingSource:'BROKER',tripType:payload.trip_type,returnTripDate:payload.return_trip_date,returnTripTime:payload.return_trip_time,distanceMiles:requestBody.distance_miles||requestRow?.parsed_payload?.distance_miles||0,intakePayload:{...(requestRow?.parsed_payload||{}),...requestBody}},await readPlatformSettings());
+ const brokerFareBooking={service:payload.service,date:payload.trip_date,time:payload.pickup_time,appointmentTime:payload.trip_time,createdAt:requestRow?.created_at||new Date().toISOString(),bookingSource:'BROKER',brokerCompanyName:clean(requestBody?.broker_name||requestRow?.broker_name||'')||null,submitterEntity:clean(requestBody?.submitted_by||requestRow?.submitted_by||'')||null,tripType:payload.trip_type,returnTripDate:payload.return_trip_date,returnTripTime:payload.return_trip_time,distanceMiles:requestBody.distance_miles||requestRow?.parsed_payload?.distance_miles||0,intakePayload:{...(requestRow?.parsed_payload||{}),...requestBody}};
+ const fare=NexusFare.calculateEstimate(brokerFareBooking,await readPlatformSettings());
  brokerNotes+=' | Fare inputs: '+JSON.stringify(fare.inputs);
- const bookingResult=await query(`INSERT INTO bookings(reference,name,phone,email,service,pickup,destination,trip_date,trip_time,status,notes,pickup_lat,pickup_lng,destination_lat,destination_lng,distance_miles,estimated_duration,estimated_fare,booking_source,submitter_entity,broker_company_name,broker_accepted_rate,created_at,updated_at,trip_type,return_trip_date,return_trip_time,pickup_time)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'SUBMITTED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now(),now(),$22,$23,$24,$25) RETURNING *`,[payload.reference,payload.name,payload.phone,payload.email,payload.service,payload.pickup,payload.destination,payload.trip_date,payload.pickup_time||payload.trip_time,brokerNotes,payload.pickup_lat,payload.pickup_lng,payload.destination_lat,payload.destination_lng,fare.inputs.miles,null,fare.discountedTotal,payload.booking_source,clean(requestBody?.submitted_by||requestRow?.submitted_by||payload.email||'')||null,clean(requestBody?.broker_name||requestRow?.broker_name||'')||null,null,payload.trip_type,payload.return_trip_date,payload.return_trip_time,payload.pickup_time?`${payload.trip_date} ${payload.pickup_time}`:null]);
+ await ensureBookingRateSetSchema();
+ const bookingResult=await query(`INSERT INTO bookings(reference,name,phone,email,service,pickup,destination,trip_date,trip_time,status,notes,pickup_lat,pickup_lng,destination_lat,destination_lng,distance_miles,estimated_duration,estimated_fare,booking_source,submitter_entity,broker_company_name,broker_accepted_rate,created_at,updated_at,trip_type,return_trip_date,return_trip_time,pickup_time,rate_set)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'SUBMITTED',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now(),now(),$22,$23,$24,$25,$26) RETURNING *`,[payload.reference,payload.name,payload.phone,payload.email,payload.service,payload.pickup,payload.destination,payload.trip_date,payload.pickup_time||payload.trip_time,brokerNotes,payload.pickup_lat,payload.pickup_lng,payload.destination_lat,payload.destination_lng,fare.inputs.miles,null,fare.discountedTotal,payload.booking_source,clean(requestBody?.submitted_by||requestRow?.submitted_by||payload.email||'')||null,clean(requestBody?.broker_name||requestRow?.broker_name||'')||null,null,payload.trip_type,payload.return_trip_date,payload.return_trip_time,payload.pickup_time?`${payload.trip_date} ${payload.pickup_time}`:null,NexusFare.resolveRateSet(brokerFareBooking)==='gov'?'gov':null]);
  const booking=bookingResult.rows[0];
  const teamsNotification=await sendBookingTeamsAlert(booking,'🚐 New Broker Trip Booked — Admin_NMT','New Broker Trip Booked');
  await query('UPDATE bookings SET notification_status=$2::jsonb WHERE reference=$1',[booking.reference,JSON.stringify({teams:teamsNotification})]).catch(()=>{});
@@ -465,6 +474,27 @@ const DEFAULT_PRICING={
  als2:{label:'ALS II Ambulance',base:1450,includedMiles:0,perMile:24.5,waitPer15:75}
 };
 
+// Competitive (government / institutional bid) rate card — owner-approved
+// Dec 2, 2026. Applies to institutional payers only (DORS/government,
+// nursing homes, rehabs, hospitals, facilities); individuals stay on
+// DEFAULT_PRICING. Only the four bid services differ from standard; every
+// other service mirrors the standard defaults. Bariatric is its own
+// service key in this schema, so its competitive base ($350) is stored
+// directly on the bariatric row. Wait is stored per 15 minutes:
+// $50/hr = $12.50, $75/hr = $18.75.
+const DEFAULT_PRICING_GOV={
+ wheelchair:{label:'Wheelchair Transportation',base:75,includedMiles:5,perMile:3.25,waitPer15:12.5},
+ ambulatory:{label:'Ambulatory Transportation',base:55,includedMiles:5,perMile:3,waitPer15:12.5},
+ facility_transfer:{label:'Facility-to-Facility Transfer (Routine IFT)',base:165,includedMiles:8,perMile:5.25,waitPer15:30},
+ facility_transfer_critical:{label:'Facility-to-Facility Transfer (High-Acuity IFT)',base:340,includedMiles:8,perMile:8.75,waitPer15:45},
+ broda:{label:'Broda Chair Transportation',base:165,includedMiles:8,perMile:5.5,waitPer15:25},
+ stretcher:{label:'Stretcher Transportation',base:230,includedMiles:5,perMile:4,waitPer15:18.75},
+ bariatric:{label:'Bariatric Transportation',base:350,includedMiles:5,perMile:4,waitPer15:18.75},
+ bls:{label:'BLS Ambulance',base:1125,includedMiles:0,perMile:18.5,waitPer15:50},
+ als1:{label:'ALS I Ambulance',base:1395,includedMiles:0,perMile:21.5,waitPer15:62.5},
+ als2:{label:'ALS II Ambulance',base:1450,includedMiles:0,perMile:24.5,waitPer15:75}
+};
+
 const DEFAULT_SERVICE_POLICIES={
  wheelchair:{cancellationFee:40,noShowFee:60,trafficOverageFeePerHour:25,returnMilesInclusionPct:100,afterHoursSurchargePct:30,weekendSurchargePct:30,holidaySurchargePct:30},
  ambulatory:{cancellationFee:35,noShowFee:50,trafficOverageFeePerHour:20,returnMilesInclusionPct:100,afterHoursSurchargePct:30,weekendSurchargePct:30,holidaySurchargePct:30},
@@ -480,6 +510,7 @@ const DEFAULT_SERVICE_POLICIES={
 
 const DEFAULT_PLATFORM_SETTINGS={
  pricing:DEFAULT_PRICING,
+ pricingGov:DEFAULT_PRICING_GOV,
  fareRules:{
   minimumFare:0,
   fuelSurchargePerMile:0,
@@ -536,6 +567,37 @@ const DEFAULT_PLATFORM_SETTINGS={
  },
  activeServices:['AMBULANCE','WHEELCHAIR','STRETCHER','HOSPITAL_DISCHARGE','FACILITY_TRANSFER','FACILITY_TRANSFER_CRITICAL']
 };
+
+// Competitive fare rules: derived from the standard fare rules so every
+// operational setting (speed model, smart timing, booking limits) follows
+// the standard configuration, while every charge the competitive card
+// promises to drop is zeroed — no deadhead charge, no fuel surcharge, no
+// after-hours / weekend / holiday / short-notice percentage premiums, no
+// card processing fee, no traffic overage fee, and no free wait minutes
+// (competitive wait time bills from the first minute at waitPer15).
+function govServicePoliciesFrom(stdPolicies){
+ const src=stdPolicies&&typeof stdPolicies==='object'?stdPolicies:DEFAULT_SERVICE_POLICIES;
+ return Object.fromEntries(Object.entries(src).map(([key,policy])=>[key,{...policy,freeWaitMinutes:0,afterHoursSurchargePct:0,weekendSurchargePct:0,holidaySurchargePct:0,trafficOverageFeePerHour:0}]));
+}
+function defaultGovFareRules(stdFareRules){
+ const std=stdFareRules&&typeof stdFareRules==='object'?stdFareRules:DEFAULT_PLATFORM_SETTINGS.fareRules;
+ return {...std,
+  minimumFare:0,
+  fuelSurchargePerMile:0,
+  vehicleFuelRatesPerMile:Object.fromEntries(Object.keys(std.vehicleFuelRatesPerMile||{}).map(key=>[key,0])),
+  afterHoursSurchargePct:0,
+  weekendSurchargePct:0,
+  holidaySurchargePct:0,
+  freeWaitMinutes:0,
+  waitingPolicyVersion:2,
+  deadheadRatePct:0,
+  shortNoticeSurchargePct:0,
+  cardProcessingFeePct:0,
+  trafficOverageFeePerHour:0,
+  servicePolicies:govServicePoliciesFrom(std.servicePolicies)
+ };
+}
+DEFAULT_PLATFORM_SETTINGS.fareRulesGov=defaultGovFareRules(DEFAULT_PLATFORM_SETTINGS.fareRules);
 
 async function ensureSettingsTable(){
  await query(`CREATE TABLE IF NOT EXISTS system_settings (
@@ -1037,8 +1099,8 @@ function toRevenueExportCsv(rows){
  return [header.join(','),...rows.map((row)=>header.map((key)=>escape(row[key])).join(','))].join('\n');
 }
 
-function mergePricing(input){
- const base=JSON.parse(JSON.stringify(DEFAULT_PRICING));
+function mergePricing(input,defaults=DEFAULT_PRICING){
+ const base=JSON.parse(JSON.stringify(defaults));
  if(!input||typeof input!=='object')return base;
  for(const key of Object.keys(base)){
   const src=input[key]||{};
@@ -1049,6 +1111,39 @@ function mergePricing(input){
    perMile:n(src.perMile,base[key].perMile),
    waitPer15:n(src.waitPer15,base[key].waitPer15)
   };
+ }
+ return base;
+}
+
+// Field-by-field merge of the competitive fare rules over their defaults,
+// mirroring mergePricing for the gov set. Only the competitive card's own
+// charge fields may be stored; operational settings always follow the
+// standard fare rules they were derived from.
+function mergeGovFareRules(input,stdFareRules){
+ const base=defaultGovFareRules(stdFareRules);
+ if(!input||typeof input!=='object')return base;
+ base.fuelSurchargePerMile=clamp(n(input.fuelSurchargePerMile,base.fuelSurchargePerMile),0,25);
+ base.afterHoursSurchargePct=clamp(n(input.afterHoursSurchargePct,base.afterHoursSurchargePct),0,100);
+ base.weekendSurchargePct=clamp(n(input.weekendSurchargePct,base.weekendSurchargePct),0,100);
+ base.holidaySurchargePct=clamp(n(input.holidaySurchargePct,base.holidaySurchargePct),0,100);
+ base.deadheadRatePct=clamp(n(input.deadheadRatePct,base.deadheadRatePct),0,100);
+ base.shortNoticeSurchargePct=clamp(n(input.shortNoticeSurchargePct,base.shortNoticeSurchargePct),0,100);
+ base.cardProcessingFeePct=clamp(n(input.cardProcessingFeePct,base.cardProcessingFeePct),0,20);
+ base.freeWaitMinutes=clamp(n(input.freeWaitMinutes,base.freeWaitMinutes),0,240);
+ base.trafficOverageFeePerHour=clamp(n(input.trafficOverageFeePerHour,base.trafficOverageFeePerHour),0,1000);
+ if(input.vehicleFuelRatesPerMile&&typeof input.vehicleFuelRatesPerMile==='object'){
+  base.vehicleFuelRatesPerMile=Object.fromEntries(Object.entries(base.vehicleFuelRatesPerMile).map(([key,rate])=>[key,clamp(n(input.vehicleFuelRatesPerMile[key],rate),0,25)]));
+ }
+ if(input.servicePolicies&&typeof input.servicePolicies==='object'){
+  base.servicePolicies=Object.fromEntries(Object.entries(base.servicePolicies).map(([key,policy])=>{
+   const src=input.servicePolicies[key]||{};
+   return [key,{...policy,
+    freeWaitMinutes:clamp(n(src.freeWaitMinutes,policy.freeWaitMinutes),0,240),
+    afterHoursSurchargePct:clamp(n(src.afterHoursSurchargePct,policy.afterHoursSurchargePct),0,100),
+    weekendSurchargePct:clamp(n(src.weekendSurchargePct,policy.weekendSurchargePct),0,100),
+    holidaySurchargePct:clamp(n(src.holidaySurchargePct,policy.holidaySurchargePct),0,100),
+    trafficOverageFeePerHour:clamp(n(src.trafficOverageFeePerHour,policy.trafficOverageFeePerHour),0,1000)}];
+  }));
  }
  return base;
 }
@@ -1103,8 +1198,9 @@ function mergePlatformSettings(raw){
  const normalizedServices=services.map(x=>String(x||'').toUpperCase()).filter(Boolean);
  if(!normalizedServices.includes('FACILITY_TRANSFER')) normalizedServices.push('FACILITY_TRANSFER');
  if(!normalizedServices.includes('FACILITY_TRANSFER_CRITICAL')) normalizedServices.push('FACILITY_TRANSFER_CRITICAL');
- return {
+ const merged={
   pricing:mergePricing(src.pricing),
+  pricingGov:mergePricing(src.pricingGov,DEFAULT_PRICING_GOV),
   fareRules:{
    minimumFare:clamp(n(fareSrc.minimumFare,DEFAULT_PLATFORM_SETTINGS.fareRules.minimumFare),0,10000),
     fuelSurchargePerMile:clamp(n(fareSrc.fuelSurchargePerMile,DEFAULT_PLATFORM_SETTINGS.fareRules.fuelSurchargePerMile),0,25),
@@ -1162,6 +1258,8 @@ function mergePlatformSettings(raw){
   },
   activeServices:normalizedServices
  };
+ merged.fareRulesGov=mergeGovFareRules(src.fareRulesGov,merged.fareRules);
+ return merged;
 }
 
 async function readPlatformSettings(){
@@ -3623,6 +3721,8 @@ async function handler(event){
    const current=await readPlatformSettings();
    const next=writePlatformSettings({
     pricing:body.pricing||current.pricing,
+    pricingGov:body.pricingGov||current.pricingGov,
+    fareRulesGov:body.fareRulesGov||current.fareRulesGov,
     fareRules:{...current.fareRules,...(body.fareRules||{}),servicePolicies:Object.fromEntries(Object.entries(current.fareRules.servicePolicies).map(([service,policy])=>[service,{...policy,...(body.fareRules?.servicePolicies?.[service]||{})}]))},
     organization:body.organization||current.organization,
     activeServices:body.activeServices||current.activeServices
@@ -3781,20 +3881,22 @@ async function handler(event){
 
    const ref=(isMockTrip?'MOCK-':'')+reference();
    if(!b.fareInputs)return json(400,{error:'Current fare inputs are required. Refresh the booking estimate before submitting.'});
+   const bookingRateSet=NexusFare.resolveRateSet({rateSet:b.rateSet,bookingSource,facilityId:bookingFacility?.facility_code||b.facilityId,payerType:paymentPolicy.payerType,brokerCompanyName:b.brokerCompanyName,submitterEntity:b.submitterEntity});
    let submittedFare;
    {
     const fareSettings=await readPlatformSettings();
-    const [fareBooking]=await TripTiming.hydrate([{...b,vehicleUnit:null,date:b.date,time:pickupTimeEstimate||b.time,pickupTime:pickupTimeEstimate||b.time,appointmentDate:b.appointmentDate||b.date,appointmentTime,tripType,returnTripDate,returnTripTime,bookingSource}],fareSettings,query);
+    const [fareBooking]=await TripTiming.hydrate([{...b,vehicleUnit:null,date:b.date,time:pickupTimeEstimate||b.time,pickupTime:pickupTimeEstimate||b.time,appointmentDate:b.appointmentDate||b.date,appointmentTime,tripType,returnTripDate,returnTripTime,bookingSource,rateSet:bookingRateSet,facilityId:bookingFacility?.facility_code||b.facilityId||null,payerType:paymentPolicy.payerType}],fareSettings,query);
     if(b.fareInputs.routeVerified)NexusRoute.validate(b.fareInputs,fareBooking,fareSettings.organization?.yardAddress);
     submittedFare=NexusFare.calculateBooking(fareBooking,b.fareInputs,fareSettings).discountedTotal;
    }
    const codeHash=clean(b.promotionCode)?promotionHash(b.promotionCode):'';
    if(codeHash)await ensureBookingPromotionsSchema();
   await ensureBookingFlightSchema();
+  await ensureBookingRateSetSchema();
    let fare=submittedFare,promotionLabel=null,promotionDiscount=0,r;
-  const insertSql=`INSERT INTO bookings(reference,name,phone,email,service,pickup,destination,trip_date,trip_time,status,notes,pickup_lat,pickup_lng,destination_lat,destination_lng,distance_miles,estimated_duration,estimated_fare,booking_source,submitter_entity,broker_company_name,broker_accepted_rate,facility_id,payer_type,requires_deposit,deposit_amount,balance_due,coverage_status,coverage_message,trip_type,return_trip_date,return_trip_time,recurrence_days,recurrence_end_date,promotion_code,fare_before_promotion,promotion_discount,caretaker_owner_id,caretaker_patient_id,caretaker_subject_id,created_at,updated_at,flight_info,alternate_phone,alternate_email)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33::jsonb,$34,$35,$36,$37,$38,$39,$40,now(),now(),$41::jsonb,$42,$43) RETURNING *`;
-  const insertParams=()=>[ref,clean(b.name),clean(b.phone),clean(b.email)||null,clean(b.service),clean(b.pickup),clean(b.destination),b.date,pickupTimeEstimate||b.time,initialStatus,composedNotes||null,b.pickupLat||null,b.pickupLng||null,b.destinationLat||null,b.destinationLng||null,b.distanceMiles||null,clean(b.estimatedDuration)||null,fare,bookingSource,clean(b.requestedByUser||bookingActor?.email||'')||null,bookingSource==='BROKER'?clean(b.brokerCompanyName||'')||null:null,bookingSource==='BROKER'&&b.brokerAcceptedRate!=null?Number(b.brokerAcceptedRate):null,bookingFacility?.facility_code||null,paymentPolicy.payerType,paymentPolicy.requiresDeposit,paymentPolicy.requiresDeposit?fare*.25:0,paymentPolicy.requiresDeposit?fare*.75:fare,paymentPolicy.coverageStatus,paymentPolicy.coverageMessage||null,tripType,returnTripDate,returnTripTime,JSON.stringify(recurrenceDays),recurrenceEndDate,promotionLabel,codeHash?submittedFare:null,promotionDiscount,caretakerSubject?.ownerId||null,caretakerSubject?.profileId||null,caretakerSubject?.subjectId||null,flightInfo?JSON.stringify(flightInfo):null,contacts.alternatePhone,contacts.alternateEmail];
+  const insertSql=`INSERT INTO bookings(reference,name,phone,email,service,pickup,destination,trip_date,trip_time,status,notes,pickup_lat,pickup_lng,destination_lat,destination_lng,distance_miles,estimated_duration,estimated_fare,booking_source,submitter_entity,broker_company_name,broker_accepted_rate,facility_id,payer_type,requires_deposit,deposit_amount,balance_due,coverage_status,coverage_message,trip_type,return_trip_date,return_trip_time,recurrence_days,recurrence_end_date,promotion_code,fare_before_promotion,promotion_discount,caretaker_owner_id,caretaker_patient_id,caretaker_subject_id,created_at,updated_at,flight_info,alternate_phone,alternate_email,rate_set)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33::jsonb,$34,$35,$36,$37,$38,$39,$40,now(),now(),$41::jsonb,$42,$43,$44) RETURNING *`;
+  const insertParams=()=>[ref,clean(b.name),clean(b.phone),clean(b.email)||null,clean(b.service),clean(b.pickup),clean(b.destination),b.date,pickupTimeEstimate||b.time,initialStatus,composedNotes||null,b.pickupLat||null,b.pickupLng||null,b.destinationLat||null,b.destinationLng||null,b.distanceMiles||null,clean(b.estimatedDuration)||null,fare,bookingSource,clean(b.requestedByUser||bookingActor?.email||'')||null,bookingSource==='BROKER'?clean(b.brokerCompanyName||'')||null:null,bookingSource==='BROKER'&&b.brokerAcceptedRate!=null?Number(b.brokerAcceptedRate):null,bookingFacility?.facility_code||null,paymentPolicy.payerType,paymentPolicy.requiresDeposit,paymentPolicy.requiresDeposit?fare*.25:0,paymentPolicy.requiresDeposit?fare*.75:fare,paymentPolicy.coverageStatus,paymentPolicy.coverageMessage||null,tripType,returnTripDate,returnTripTime,JSON.stringify(recurrenceDays),recurrenceEndDate,promotionLabel,codeHash?submittedFare:null,promotionDiscount,caretakerSubject?.ownerId||null,caretakerSubject?.profileId||null,caretakerSubject?.subjectId||null,flightInfo?JSON.stringify(flightInfo):null,contacts.alternatePhone,contacts.alternateEmail,(b.rateSet==='gov'||b.rateSet==='standard')?b.rateSet:null];
    if(codeHash){
     const client=await getPool().connect();
     try{
@@ -4672,7 +4774,7 @@ async function handler(event){
 
    // DRIVER role: only allowed to update trip status.
    if(u.role==='DRIVER'){
-    const forbidden=['recalculateEstimate','fareInputs','driverName','vehicleUnit','estimatedFare','pickup','destination','pickupLocation','destinationLocation','pickup_location','dropoff_location','date','time','service','name','phone','email','submitterEntity','bookingSource','brokerCompanyName','brokerAcceptedRate','checkInTime','tripType','returnTripDate','returnTripTime'];
+    const forbidden=['recalculateEstimate','fareInputs','driverName','vehicleUnit','estimatedFare','pickup','destination','pickupLocation','destinationLocation','pickup_location','dropoff_location','date','time','service','name','phone','email','submitterEntity','bookingSource','brokerCompanyName','brokerAcceptedRate','checkInTime','tripType','returnTripDate','returnTripTime','rateSet'];
     if(forbidden.some((key)=>Object.prototype.hasOwnProperty.call(b,key)))return json(403,{error:'Drivers may only update trip status'});
    }
 
@@ -4690,6 +4792,16 @@ async function handler(event){
     const saved=mapBooking(before.rows[0]);
     try{
      let edited={...saved,vehicleUnit:b.vehicleUnit??saved.vehicleUnit,service:b.service??saved.service,pickup:b.pickup??saved.pickup,destination:b.destination??saved.destination,date:b.date??saved.date,time:b.time??saved.time,pickupTime:b.time??saved.pickupTime,appointmentTime:b.appointmentTime??saved.appointmentTime,...(b.fareInputs?{fareInputs:b.fareInputs,routeFareInputs:b.fareInputs.routeVerified?b.fareInputs:saved.routeFareInputs}:{}),...(hasTripSchedule?{tripScheduleExplicit:true,tripType:tripTypeValue,returnTripDate:returnDateValue,returnTripTime:returnTimeValue}:{})};
+     if(Object.prototype.hasOwnProperty.call(b,'rateSet')){
+      // 'gov' / 'standard' pin the trip to that rate set; anything else
+      // ('auto', '', null) clears the pin so the engine re-derives the set
+      // from the payer fields being saved with this update.
+      const rateSetChoice=String(b.rateSet||'').toLowerCase();
+      if(rateSetChoice==='gov'||rateSetChoice==='standard')edited.rateSet=rateSetChoice;
+      else delete edited.rateSet;
+      if(b.bookingSource!=null)edited.bookingSource=b.bookingSource;
+      if(b.brokerCompanyName!=null)edited.brokerCompanyName=b.brokerCompanyName;
+     }
      const settings=await readPlatformSettings();
      if(settings.fareRules?.smartTiming?.enabled)[edited]=await TripTiming.hydrate([edited],settings,query);
      if(b.fareInputs?.routeVerified)NexusRoute.validate(b.fareInputs,edited,settings.organization?.yardAddress);
@@ -4867,6 +4979,13 @@ async function handler(event){
     ]);
 
   if(!r.rows[0])return json(404,{error:'Booking not found'});
+  if(Object.prototype.hasOwnProperty.call(b,'rateSet')){
+   await ensureBookingRateSetSchema();
+   const rateSetChoice=String(b.rateSet||'').toLowerCase();
+   const rateSetStored=(rateSetChoice==='gov'||rateSetChoice==='standard')?rateSetChoice:null;
+   await query('UPDATE bookings SET rate_set=$2,updated_at=now() WHERE reference=$1',[ref,rateSetStored]);
+   r.rows[0].rate_set=rateSetStored;
+  }
   if(hasTripSchedule)await query(`UPDATE broker_requests SET parsed_payload=COALESCE(parsed_payload,'{}'::jsonb)||$2::jsonb,updated_at=now() WHERE booking_reference=$1`,[ref,JSON.stringify({trip_type:tripTypeValue,is_return_trip:tripTypeValue==='ROUND_TRIP',return_trip_date:returnDateValue,return_trip_time:returnTimeValue})]);
   if(calculatedFare?.inputs?.routeVerified){
     const inputs=calculatedFare.inputs;
@@ -6021,6 +6140,8 @@ function mapBooking(b){
   promotionDiscount:b.promotion_discount?Number(b.promotion_discount):0,
   paymentStatus:b.payment_status||'UNPAID',
   payerType:b.payer_type||'SELF_PAY',
+  rateSet:NexusFare.resolveRateSet(b),
+  rateSetOverride:(b.rate_set==='gov'||b.rate_set==='standard')?b.rate_set:null,
   tripType:b.trip_type||'ONE_WAY',
   returnTripDate:b.return_trip_date||null,
   returnTripTime:b.return_trip_time?String(b.return_trip_time).slice(0,5):null,
