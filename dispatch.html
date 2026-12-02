@@ -2584,6 +2584,9 @@ $('saveCustomCompany').addEventListener('click',()=>{
         <div class="formField"><label for="dispatchEditDestinationLocation">Destination location type</label><input id="dispatchEditDestinationLocation" type="text" placeholder="Home, facility, etc." autocomplete="off"></div>
         <div class="formField" id="dispatchEditBrokerRow" hidden><label for="dispatchEditBrokerCompany">Broker company</label><select id="dispatchEditBrokerCompany"><option value="">Select company</option></select></div>
       </div>
+      <div class="formRow editorGrid3">
+        <div class="formField"><label for="dispatchEditRateSet">Rate set</label><select id="dispatchEditRateSet"><option value="auto">Auto — competitive for institutions, standard for individuals</option><option value="gov">Competitive (institutional/bid)</option><option value="standard">Standard</option></select></div>
+      </div>
     </details>
     <details class="editorFoldout" id="dispatchEditCustomerMessages"><summary>Customer messages</summary>
       <div id="dispatchEditNotificationStatus" aria-live="polite"></div>
@@ -2723,7 +2726,7 @@ $('saveCustomCompany').addEventListener('click',()=>{
     const savedInputs=NexusFare.resolveBookingInputs(currentFareBooking,currentFareSettings||{});
     const pickupChanged=get('dispatchEditTime').value!==String(currentFareBooking?.pickupTime||currentFareBooking?.time||'').slice(0,5);
     const appointmentChanged=get('dispatchEditAppointmentTime').value!==String(currentFareBooking?.appointmentTime||savedInputs.finalAppointmentTime||'').slice(0,5);
-    return {...currentFareBooking,service:get('dispatchEditService').value||currentFareBooking?.service,
+    return {...currentFareBooking,rateSet:(()=>{const choice=get('dispatchEditRateSet')?.value||'auto';return choice==='auto'?NexusFare.resolveRateSet({...currentFareBooking,bookingSource:get('dispatchEditSubmitterType').value,brokerCompanyName:get('dispatchEditBrokerCompany').value}):choice;})(),service:get('dispatchEditService').value||currentFareBooking?.service,
       vehicleUnit:get('dispatchEditVehicle').value,
       pickup:get('dispatchEditPickup').value,destination:get('dispatchEditDestination').value,
       date:get('dispatchEditDate').value||currentFareBooking?.date,time:get('dispatchEditTime').value||currentFareBooking?.time,
@@ -2920,7 +2923,7 @@ $('saveCustomCompany').addEventListener('click',()=>{
       'dispatchEditStatus','dispatchEditService','dispatchEditPickup','dispatchEditDestination','dispatchEditDate',
       'dispatchEditAppointmentTime','dispatchEditTime','dispatchEditCheckInTime','dispatchEditDriver','dispatchEditVehicle',
       'dispatchEditTripType','dispatchEditReturnTiming','dispatchEditReturnDate','dispatchEditReturnTime',
-      'dispatchEditSubmitterType','dispatchEditSubmitter','dispatchEditBrokerCompany','dispatchEditBrokerAcceptedRate',
+      'dispatchEditSubmitterType','dispatchEditSubmitter','dispatchEditBrokerCompany','dispatchEditBrokerAcceptedRate','dispatchEditRateSet',
       'dispatchEditPickupLocation','dispatchEditDestinationLocation','dispatchEditName','dispatchEditPhone','dispatchEditEmail','dispatchEditTripNotes'
     ];
     const snapshot={};
@@ -3615,6 +3618,7 @@ $('saveCustomCompany').addEventListener('click',()=>{
     setSelectValueWithFallback(get('dispatchEditVehicle'), b.vehicleUnit||b.vehicle||'');
     applyDispatchAssignmentFilters('load');
     setSelectValueWithFallback(get('dispatchEditSubmitterType'),String(b.bookingSource||'CUSTOMER').toUpperCase());
+    setSelectValueWithFallback(get('dispatchEditRateSet'),b.rateSetOverride||'auto');
     get('dispatchEditSubmitter').value=b.submitterEntity||'';
     get('dispatchEditBrokerCompany').value=b.brokerCompanyName||'';
     const intakeBrokerQuoted=currentBookingIntakeAudit?.brokerQuotedRate;
@@ -4011,6 +4015,7 @@ $('saveCustomCompany').addEventListener('click',()=>{
         returnTripDate:get('dispatchEditTripType').value==='ROUND_TRIP'?get('dispatchEditReturnDate').value:null,
         returnTripTime:get('dispatchEditTripType').value==='ROUND_TRIP'&&get('dispatchEditReturnTiming').value==='SCHEDULED'?get('dispatchEditReturnTime').value:null,
         bookingSource:get('dispatchEditSubmitterType').value,
+        rateSet:get('dispatchEditRateSet').value,
         submitterEntity:get('dispatchEditSubmitter').value,
         brokerCompanyName:get('dispatchEditBrokerCompany').value,
         brokerQuotedRate:get('dispatchEditBrokerQuotedRate').value,

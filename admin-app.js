@@ -387,11 +387,30 @@ function renderPricing(){
       <td data-wait-start="${key}">After ${Number(currentSettings?.fareRules?.servicePolicies?.[key]?.freeWaitMinutes??currentSettings?.fareRules?.freeWaitMinutes??15)} min</td>
     </tr>`).join('');
   document.querySelectorAll('#pricingRows input').forEach(input=>{input.disabled=!canEditSettings();});
+  const pg=currentSettings?.pricingGov||p;
+  document.getElementById('pricingGovRows').innerHTML=Object.entries(pg).map(([key,r])=>`
+    <tr data-key="${key}">
+      <td><strong>${r.label}</strong></td>
+      <td><input aria-label="${r.label} competitive base fare" type="number" step="0.01" min="0" data-field="base" value="${r.base}" style="width:100px;padding:8px;border:1px solid #c5d3dd;border-radius:8px"></td>
+      <td><input aria-label="${r.label} competitive included miles" type="number" step="1" min="0" data-field="includedMiles" value="${r.includedMiles}" style="width:80px;padding:8px;border:1px solid #c5d3dd;border-radius:8px"></td>
+      <td><input aria-label="${r.label} competitive per mile" type="number" step="0.01" min="0" data-field="perMile" value="${r.perMile}" style="width:90px;padding:8px;border:1px solid #c5d3dd;border-radius:8px"></td>
+      <td><input aria-label="${r.label} competitive wait fee" type="number" step="0.01" min="0" data-field="waitPer15" value="${r.waitPer15}" style="width:90px;padding:8px;border:1px solid #c5d3dd;border-radius:8px"></td>
+      <td>Immediately</td>
+    </tr>`).join('');
+  document.querySelectorAll('#pricingGovRows input').forEach(input=>{input.disabled=!canEditSettings();});
   updateDashboardSignals();
 }
 function getEditedPricing(){
   const p=JSON.parse(JSON.stringify(currentSettings?.pricing||NexusCore.getPricing()));
   document.getElementById('pricingRows').querySelectorAll('tr').forEach(tr=>{
+    const key=tr.dataset.key;
+    tr.querySelectorAll('input[data-field]').forEach(i=>{p[key][i.dataset.field]=Number(i.value)});
+  });
+  return p;
+}
+function getEditedPricingGov(){
+  const p=JSON.parse(JSON.stringify(currentSettings?.pricingGov||currentSettings?.pricing||NexusCore.getPricing()));
+  document.getElementById('pricingGovRows').querySelectorAll('tr').forEach(tr=>{
     const key=tr.dataset.key;
     tr.querySelectorAll('input[data-field]').forEach(i=>{p[key][i.dataset.field]=Number(i.value)});
   });
@@ -406,7 +425,7 @@ document.getElementById('savePricing').addEventListener('click',async()=>{
   const invalid=Array.from(document.querySelectorAll('#pricingSection input,#pricingSection select')).find(input=>!input.checkValidity());
   if(invalid){invalid.closest('details')?.setAttribute('open','');invalid.reportValidity();return;}
   const p=getEditedPricing();
-  const r=await fetch('/api/admin/settings',{method:'PATCH',headers:{authorization:`Bearer ${token()}`,'content-type':'application/json'},body:JSON.stringify({pricing:p,fareRules:readPricingRules()})});
+  const r=await fetch('/api/admin/settings',{method:'PATCH',headers:{authorization:`Bearer ${token()}`,'content-type':'application/json'},body:JSON.stringify({pricing:p,pricingGov:getEditedPricingGov(),fareRules:readPricingRules()})});
   const data=await r.json().catch(()=>({}));
   if(!r.ok){showMsg(document.getElementById('pricingSavedMsg'),data.error||'Failed to save pricing.','err');return;}
   currentSettings=data.settings;
