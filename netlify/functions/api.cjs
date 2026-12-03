@@ -2328,6 +2328,17 @@ function voiceOutboundPromptTwiml(config,retry=false){
   :'Enter the number you want to call, then press pound.';
  return `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather finishOnKey="#" timeout="15" action="${action}" method="POST">\n    ${sayTag(prompt,config)}\n  </Gather>\n  <Redirect method="POST">${menuUrl}</Redirect>\n</Response>`;
 }
+function voiceOwnerMenuTwiml(config){
+ // Owner fast path: owners who selected a language (or timed out into the
+ // English menu) get one short barge-in Gather instead of the long opening
+ // script + pre-Gather pauses, which Twilio cannot collect digits during.
+ // Every digit is handled by the existing menu-handle route, so 9 reaches
+ // the outbound prompt immediately and 1/2/3/4/5 behave exactly as in the
+ // full menu. No input falls through to the full (unchanged) main menu.
+ const action=xmlEscape(voiceRouteUrl('menu-handle','retry=0',config?.lang));
+ const menuUrl=xmlEscape(voiceRouteUrl('menu','',config?.lang));
+ return `<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Gather input="dtmf" numDigits="1" timeout="10" action="${action}" method="POST">\n    ${sayTag('Nexus Medical Transit. Press 9 to make an outbound call, or press 1 to speak with someone.',config)}\n  </Gather>\n  <Redirect method="POST">${menuUrl}</Redirect>\n</Response>`;
+}
 function voiceRouteUrl(path,query='',lang=''){
  const base=`${siteBase()}/api/voice/${path}`;
  const langPart=(lang==='fr'||lang==='es')?`lang=${lang}`:'';
@@ -3125,6 +3136,14 @@ async function handler(event){
     const body=`<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  ${sayTag('Thank you for calling Nexus Medical Transit. You\'ve reached the Nexus Medical Transit virtual assistant. Our team is currently unavailable. Please leave a voicemail after the tone and we will return your call.',config)}\n  <Pause length="1" />\n  <Redirect method="POST">${xmlEscape(voiceRouteUrl('voicemail','source=after-hours',config.lang))}</Redirect>\n</Response>`;
     return xmlResponse(200,body);
    }
+   // Owner fast path: skip the long opening script / AI-stream intro and
+   // the full voice menu (whose opening Say and pauses sit outside any
+   // Gather, so no digit can be collected during them). Owners get the
+   // short barge-in menu in voiceOwnerMenuTwiml instead. Non-owner callers
+   // continue through the unchanged flow below.
+   if(isOwnerCaller(callerFrom)){
+    return xmlResponse(200,voiceOwnerMenuTwiml(config));
+   }
   const opening=voiceOpeningScript(config);
    const nonPhiNotice=config.nonPhiMode?' For privacy, I can only collect general callback information until someone from our team joins the call.':'';
    if(!config.streamUrl){
@@ -3136,6 +3155,16 @@ async function handler(event){
   if(p[0]==='voice'&&p[1]==='voice-lang'&&(method==='POST'||method==='GET')){
    const params=parseWebhookBody(event);
    const digits=clean(params.Digits||params.digits||'');
+   const callerFrom=clean(params.From||params.from||event.queryStringParameters?.From||event.queryStringParameters?.from||'');
+   // Owner fast path: 9 pressed during the first (language) Gather used to
+   // be swallowed here -- voiceLangFromDigits maps every non-2/3 digit to
+   // English -- so owners had to wait out the language prompts, the opening
+   // script and the main-menu prompts before menu-handle ever saw the 9.
+   // Owners pressing 9 now jump straight to the outbound-number prompt.
+   // Non-owners pressing 9 keep the exact previous behavior (English).
+   if(digits==='9'&&isOwnerCaller(callerFrom)){
+    return xmlResponse(200,voiceOutboundPromptTwiml(getVoiceConfig('en'),false));
+   }
    const lang=voiceLangFromDigits(digits);
    return xmlResponse(200,`<?xml version="1.0" encoding="UTF-8"?>\n<Response>\n  <Redirect method="POST">${xmlEscape(voiceRouteUrl('incoming-call',`lang=${lang}`))}</Redirect>\n</Response>`);
   }
