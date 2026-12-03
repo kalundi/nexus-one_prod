@@ -1186,6 +1186,17 @@
         { label: 'No \u2014 at home', action: function () { if (!busy) { addMessage('No \u2014 at home', 'user'); setInstitution(''); } } },
         { label: 'Cancel estimate', action: cancelFlow }
       ];
+    } else if ((flow.step === 'facilityPick' || flow.step === 'facilityOptions') && flow.facilitySuggestions && flow.facilitySuggestions.length) {
+      // Type-ahead matches for the name being typed replace the
+      // region-guided row while they are showing; picking one is
+      // exactly the listed-pick path (setInstitution with the place).
+      defs = flow.facilitySuggestions.map(function (p) {
+        return {
+          label: p.name,
+          action: function () { if (!busy) { addMessage(p.name, 'user'); setInstitution(p.name, p); } }
+        };
+      });
+      defs.push({ label: 'Cancel estimate', action: cancelFlow });
     } else if (flow.step === 'facilityOptions') {
       defs = (flow.facilityOptions || []).map(function (p) {
         return {
@@ -1596,6 +1607,7 @@
 
   function setInstitution(name, place) {
     flow.institutionName = name || '';
+    flow.facilitySuggestions = null;
     if (name && place && place.formatted) {
       // A facility picked from the region-guided list has a resolved
       // place: it becomes the pickup, exactly like a resolved pickup.
@@ -1609,15 +1621,20 @@
       return;
     }
     if (name) {
-      // A typed facility name counts the same for pricing, but with
-      // no resolved place the pickup address is still needed.
+      // A typed facility name — or a picked facility whose address
+      // could not be resolved — counts the same for pricing, but
+      // there is no pickup address yet, and the pickup comes from
+      // the facility's address: ask for it explicitly rather than
+      // proceeding without one. The typed answer is accepted as the
+      // pickup by the normal pickup step, institutional pricing
+      // intact.
       flow.step = flow.pickup ? 'dropoff' : 'pickup';
       renderChips();
       if (flow.pickup) {
         addMessage('Got it \u2014 ' + name + '. I\u2019ll price this at our institutional rate.\n\n' + STEP_PROMPTS.dropoff, 'bot');
         setPlaceholder('Drop-off address\u2026');
       } else {
-        addMessage('Got it \u2014 ' + name + '. I\u2019ll price this at our institutional rate.\n\n' + STEP_PROMPTS.pickup, 'bot');
+        addMessage('Got it \u2014 ' + name + '. I\u2019ll price this at our institutional rate \u2014 but I don\u2019t have an address for ' + name + ' yet, and the pickup comes from there. What\u2019s the address for ' + name + '? A street address with city and state works, or a place name I can look up.', 'bot');
         setPlaceholder('Pickup address\u2026');
       }
       return;
@@ -1632,6 +1649,7 @@
 
   function beginFacilityPick() {
     flow.step = 'facilityPick';
+    flow.facilitySuggestions = null;
     renderChips();
     addMessage(STEP_PROMPTS.facilityPick, 'bot');
     setPlaceholder('Facility name\u2026');
@@ -1717,6 +1735,139 @@
         });
       });
     }).catch(function () { /* free-fill still works */ });
+  }
+
+  // -------- facility name type-ahead (autocomplete) --------
+  // The region-guided list above only ever shows the five nearest
+  // institutions; while the visitor types a facility name, this
+  // searches Places for the name itself and offers the matches as
+  // chips (name only), refreshed as they keep typing. Suggestions
+  // are an aid, never a gate: the typed-reply path in advanceFlow
+  // still free-fills ANY name exactly as written, whether or not it
+  // appears here, and if Places is unavailable typing simply stays
+  // free-fill. Picking a suggestion is the listed-pick path exactly
+  // (setInstitution with the resolved place): its address becomes
+  // the pickup behind the scenes, and a pick whose address could
+  // not be resolved arrives address-less, so setInstitution asks
+  // for the address instead of proceeding without one.
+  var HEALTHCARE_PLACE_TYPES = ['hospital', 'health', 'nursing_home', 'doctor'];
+  var HEALTHCARE_NAME_PATTERN = /hospital|medical|nursing|rehab|health|clinic|dialysis|hospice|assisted living|senior living|memory care|skilled nursing|care cent(er|re)/i;
+
+  // The institution filter for typed searches: healthcare places by
+  // type or name, plus the government institutions isGovInstitution
+  // already covers (DORS, health departments, VA, social services)
+  // — the same population as the region-guided list. Generic
+  // government buildings (post offices, DMVs, courthouses,
+  // police/fire stations) stay out unless the name matches the
+  // health / social-service / rehabilitation pattern.
+  function isInstitutionResult(r) {
+    if (!r || !r.name) return false;
+    var types = Array.isArray(r.types) ? r.types : [];
+    var strong = GOV_STRONG_PATTERN.test(r.name);
+    if (types.some(function (t) { return GOV_EXCLUDED_TYPES.indexOf(t) >= 0; })) return strong;
+    if (GOV_EXCLUDED_NAME_PATTERN.test(r.name)) return strong;
+    if (types.some(function (t) { return HEALTHCARE_PLACE_TYPES.indexOf(t) >= 0; })) return true;
+    if (HEALTHCARE_NAME_PATTERN.test(r.name)) return true;
+    return isGovInstitution(r);
+  }
+
+  var facilitySuggestTimer = null;
+  var facilitySuggestSeq = 0;
+
+  // Same center biasing as loadFacilityOptions: the resolved pickup
+  // place, else a geocode of the entered pickup, else the home
+  // service region — the facility question is asked first, so there
+  // may be no pickup yet.
+  function facilitySearchCenter(maps) {
+    if (flow && flow.pickupPlace && flow.pickupPlace.lat != null) {
+      return Promise.resolve(new maps.LatLng(flow.pickupPlace.lat, flow.pickupPlace.lng));
+    }
+    if (flow && flow.pickup) {
+      return geocode(maps, flow.pickup, 'pickup').then(function (g) { return new maps.LatLng(g.lat, g.lng); });
+    }
+    return Promise.resolve(new maps.LatLng(REGION_BIAS.lat, REGION_BIAS.lng));
+  }
+
+  function searchFacilitySuggestions(query) {
+    var seq = ++facilitySuggestSeq;
+    loadMaps().then(function (maps) {
+      if (!maps.places || !maps.places.PlacesService) return;
+      if (!flow) return;
+      return facilitySearchCenter(maps).then(function (center) {
+        var service = new maps.places.PlacesService(document.createElement('div'));
+        var run = function (method, req) {
+          return new Promise(function (resolve) {
+            try {
+              service[method](req, function (results, status) {
+                resolve(status === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []);
+              });
+            } catch (e) { resolve([]); }
+          });
+        };
+        return Promise.all([
+          run('textSearch', { query: query, location: center, radius: 40000 }),
+          run('nearbySearch', { location: center, radius: 40000, keyword: query }),
+          run('nearbySearch', { location: center, radius: 40000, type: 'local_government_office', keyword: query }),
+          run('textSearch', { query: query + ' government agency rehabilitation social services', location: center, radius: 40000 })
+        ]).then(function (groups) {
+          // A newer keystroke (or a step change, or a cleared input)
+          // supersedes this search; stale results never render.
+          if (seq !== facilitySuggestSeq) return;
+          if (!flow || (flow.step !== 'facilityPick' && flow.step !== 'facilityOptions')) return;
+          if (input.value.trim() !== query) return;
+          var cLat = typeof center.lat === 'function' ? center.lat() : center.lat;
+          var cLng = typeof center.lng === 'function' ? center.lng() : center.lng;
+          var q = query.toLowerCase();
+          var shown = {};
+          (flow.facilityOptions || []).forEach(function (p) { shown[String(p.name || '').toLowerCase()] = 1; });
+          var seen = {};
+          var suggestions = [];
+          groups.forEach(function (results) {
+            results.forEach(function (r) {
+              if (!isInstitutionResult(r)) return;
+              if (!r.geometry || !r.geometry.location) return;
+              var key = r.place_id || r.name.toLowerCase();
+              if (seen[key]) return;
+              seen[key] = 1;
+              if (shown[r.name.toLowerCase()]) return;
+              suggestions.push({
+                name: r.name,
+                // The address resolves behind the scenes: a pick
+                // with address detail pre-fills the pickup via
+                // setInstitution; one without stays address-less
+                // (formatted '') so setInstitution asks for it.
+                formatted: r.formatted_address || (r.vicinity ? r.name + ', ' + r.vicinity : ''),
+                lat: r.geometry.location.lat(), lng: r.geometry.location.lng(),
+                dist: Math.hypot(r.geometry.location.lat() - cLat, r.geometry.location.lng() - cLng),
+                startsWith: r.name.toLowerCase().indexOf(q) === 0 ? 0 : 1
+              });
+            });
+          });
+          suggestions.sort(function (a, b) { return (a.startsWith - b.startsWith) || (a.dist - b.dist); });
+          flow.facilitySuggestions = suggestions.slice(0, 8);
+          renderChips();
+        });
+      });
+    }).catch(function () { /* suggestions are an aid only — free-fill still works */ });
+  }
+
+  // Keystrokes only matter while the facility question is being
+  // answered; every other step's input behavior is untouched. Below
+  // 3 characters the suggestion row clears back to the
+  // region-guided chips (or just Cancel).
+  function onFacilityInput() {
+    if (!flow || (flow.step !== 'facilityPick' && flow.step !== 'facilityOptions')) return;
+    var q = input.value.trim();
+    if (facilitySuggestTimer) { clearTimeout(facilitySuggestTimer); facilitySuggestTimer = null; }
+    if (q.length < 3) {
+      facilitySuggestSeq++;
+      if (flow.facilitySuggestions) { flow.facilitySuggestions = null; renderChips(); }
+      return;
+    }
+    facilitySuggestTimer = setTimeout(function () {
+      facilitySuggestTimer = null;
+      searchFacilitySuggestions(q);
+    }, 280);
   }
 
   // Today's behavior for a raw entry: store it and move on.
@@ -2183,6 +2334,8 @@
   }
 
   renderChips();
+
+  input.addEventListener('input', onFacilityInput);
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
