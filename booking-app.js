@@ -2254,6 +2254,15 @@
   // institutions near the pickup address — with a free-fill option
   // that counts exactly the same as a selected name.
   const institutionCache = new Map();
+  // Places-resolved institution (from an autocomplete suggestion or
+  // the nearby-facilities list): when one is picked, the facility
+  // itself becomes the pickup — its formatted address pre-populates
+  // the pickup field and its place is registered exactly like a
+  // Google-autocomplete pickup selection. A free-filled name has no
+  // resolved place, so the pickup address is still entered by hand.
+  let institutionPlace = null;
+  let institutionPickupAddress = '';
+  const institutionOptionsByName = new Map();
   function getInstitutionName(){
     const select = $('institutionSelect');
     if(!select) return '';
@@ -2269,12 +2278,66 @@
     if(customRow) customRow.hidden = select.value !== '__custom__';
     const status = $('institutionStatus');
     const name = getInstitutionName();
+    if(name && institutionPlace && name.toLowerCase() !== institutionPlace.name.toLowerCase()){
+      // The name was edited after a place was picked: it is a
+      // free-fill name now — the resolved place no longer matches.
+      institutionPlace = null;
+    }
+    if(!name && !select.value){
+      // Answered "No" / cleared: drop the resolved place, and take
+      // back a pickup address we pre-populated from it (only if the
+      // user has not edited it since).
+      institutionPlace = null;
+      if(institutionPickupAddress && String($('pickup')?.value || '').trim() === institutionPickupAddress){
+        $('pickup').value = '';
+        resetEstimateUi();
+      }
+      institutionPickupAddress = '';
+    }
     if(status){
-      status.textContent = name
-        ? `Institutional rate applied: this booking is priced on our competitive rate card for ${name}.`
-        : (select.value === '__custom__' ? 'Type the facility name — the institutional rate applies as soon as it is entered.' : '');
+      if(name && institutionPlace){
+        status.textContent = `Pickup set to ${institutionPlace.name} — ${institutionPlace.address}. Institutional rate applied; you can edit the pickup address if needed.`;
+      }else if(name){
+        status.textContent = `Institutional rate applied: this booking is priced on our competitive rate card for ${name}. Add the pickup address next — a typed facility name does not fill it in automatically.`;
+      }else{
+        status.textContent = select.value === '__custom__' ? 'Type the facility name — the institutional rate applies as soon as it is entered.' : '';
+      }
     }
     if(reprice) autoEstimate();
+  }
+  // Resolve a picked Places result to its full formatted address and
+  // make the facility the pickup for this booking.
+  async function resolveInstitutionPlace(item){
+    if(!item?.placeId) return;
+    try{
+      await loadMaps();
+      const maps = window.google?.maps;
+      if(!maps?.places?.PlacesService) return;
+      const service = new maps.places.PlacesService(document.createElement('div'));
+      const details = await new Promise((resolve) => {
+        service.getDetails({ placeId: item.placeId, fields: ['name', 'formatted_address', 'geometry', 'place_id', 'types'] },
+          (place, st) => resolve(st === maps.places.PlacesServiceStatus.OK && place ? place : null));
+      });
+      if(!details?.formatted_address) return;
+      // The user may have moved on while details loaded.
+      if(getInstitutionName().toLowerCase() !== String(item.name || '').toLowerCase()) return;
+      applyInstitutionAsPickup({
+        name: details.name || item.name,
+        address: details.formatted_address,
+        placeId: details.place_id || item.placeId,
+        types: details.types || []
+      });
+    }catch{ /* no resolved place: the name still applies the rate */ }
+  }
+  function applyInstitutionAsPickup(place){
+    institutionPlace = place;
+    institutionPickupAddress = place.address;
+    const pickupInput = $('pickup');
+    if(pickupInput) pickupInput.value = place.address;
+    selectedTimingPlaces.set(place.address, { address: place.address, name: place.name, placeId: place.placeId || '', types: place.types || [] });
+    clearFlightLookup();
+    syncInstitutionUi();
+    if(typeof syncSectionProgressUi === 'function') syncSectionProgressUi();
   }
   function renderInstitutionOptions(options){
     const select = $('institutionSelect');
@@ -2282,6 +2345,8 @@
     const current = select.value;
     const customOption = select.querySelector('option[value="__custom__"]');
     select.querySelectorAll('option[data-institution-option]').forEach((option) => option.remove());
+    institutionOptionsByName.clear();
+    options.forEach((opt) => { if(opt?.name) institutionOptionsByName.set(opt.name, opt); });
     options.forEach((opt) => {
       const el = document.createElement('option');
       el.value = opt.name;
@@ -2293,30 +2358,42 @@
   }
   async function loadNearbyInstitutions(force = false){
     const status = $('institutionStatus');
+    // The facility question now comes first, so there may be no
+    // pickup yet: anchor on the pickup if present, else the
+    // destination, else fall back to a Maryland-wide text search.
     const pickup = String($('pickup')?.value || '').trim();
-    if(!pickup){
-      if(status) status.textContent = 'Enter the pickup address first — the facility list is based on the pickup area.';
-      return;
-    }
-    const cacheKey = pickup.toLowerCase();
+    const destination = String($('destination')?.value || '').trim();
+    const anchor = pickup || destination;
+    const cacheKey = (anchor || 'maryland').toLowerCase();
     if(!force && institutionCache.has(cacheKey)){
       renderInstitutionOptions(institutionCache.get(cacheKey));
       return;
     }
-    if(status) status.textContent = 'Looking for healthcare facilities near the pickup…';
+    if(status) status.textContent = 'Looking for healthcare facilities nearby…';
     try{
       await loadMaps();
       const maps = window.google?.maps;
       if(!maps?.places?.PlacesService || !maps?.Geocoder) throw new Error('places-unavailable');
-      const center = await geocodeAddressCenter(pickup);
       const places = new maps.places.PlacesService(document.createElement('div'));
       const search = (request) => new Promise((resolve) => {
         places.nearbySearch(request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
       });
-      const [hospitals, care] = await Promise.all([
-        search({ location: center, radius: 40000, type: 'hospital' }),
-        search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
-      ]);
+      let center = null;
+      let hospitals = [];
+      let care = [];
+      if(anchor){
+        center = await geocodeAddressCenter(anchor);
+        [hospitals, care] = await Promise.all([
+          search({ location: center, radius: 40000, type: 'hospital' }),
+          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
+        ]);
+      }else{
+        const textSearch = (request) => new Promise((resolve) => {
+          places.textSearch(request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
+        });
+        care = await textSearch({ query: 'hospital nursing home rehabilitation assisted living dialysis Maryland' });
+        center = care.find((r) => r?.geometry?.location)?.geometry?.location || null;
+      }
       const seen = new Map();
       [...hospitals, ...care].forEach((r) => {
         if(!r?.name || !r?.geometry?.location) return;
@@ -2325,15 +2402,16 @@
         seen.set(key, {
           name: r.name,
           address: r.vicinity || r.formatted_address || '',
-          distance: Math.hypot(r.geometry.location.lat() - center.lat(), r.geometry.location.lng() - center.lng())
+          placeId: r.place_id || '',
+          distance: center ? Math.hypot(r.geometry.location.lat() - center.lat(), r.geometry.location.lng() - center.lng()) : 0
         });
       });
       const options = [...seen.values()].sort((a, b) => a.distance - b.distance).slice(0, 12);
       institutionCache.set(cacheKey, options);
       renderInstitutionOptions(options);
       if(status) status.textContent = options.length
-        ? `${options.length} healthcare facilities near the pickup — choose one, or choose "not listed" to type the name.`
-        : 'No facilities found near the pickup — choose "not listed" and type the facility name.';
+        ? `${options.length} healthcare facilities nearby — choose one and it becomes the pickup, or choose "not listed" to type the name.`
+        : 'No facilities found nearby — choose "not listed" and type the facility name.';
     }catch{
       if(status) status.textContent = 'Nearby facility search is unavailable right now — choose "not listed" and type the facility name; the institutional rate will still apply.';
     }
@@ -2380,6 +2458,7 @@
       seen.set(key, {
         name: r.name,
         address: r.vicinity || r.formatted_address || '',
+        placeId: r.place_id || '',
         distance,
         startsWith: q && r.name.toLowerCase().startsWith(q) ? 0 : 1
       });
@@ -2387,21 +2466,22 @@
     return [...seen.values()]
       .sort((a, b) => (a.startsWith - b.startsWith) || (a.distance - b.distance))
       .slice(0, 8)
-      .map(({ name, address }) => ({ name, address }));
+      .map(({ name, address, placeId }) => ({ name, address, placeId }));
   }
   const institutionSuggestCache = new Map();
   async function searchInstitutionSuggestions(query){
     const q = String(query || '').trim();
     if(q.length < 3) return [];
     const pickup = String($('pickup')?.value || '').trim();
-    const cacheKey = `${pickup.toLowerCase()}|${q.toLowerCase()}`;
+    const anchor = pickup || String($('destination')?.value || '').trim();
+    const cacheKey = `${anchor.toLowerCase()}|${q.toLowerCase()}`;
     if(institutionSuggestCache.has(cacheKey)) return institutionSuggestCache.get(cacheKey);
     await loadMaps();
     const maps = window.google?.maps;
     if(!maps?.places?.PlacesService) throw new Error('places-unavailable');
     let center = null;
-    if(pickup){
-      try{ center = await geocodeAddressCenter(pickup); }catch{ center = null; }
+    if(anchor){
+      try{ center = await geocodeAddressCenter(anchor); }catch{ center = null; }
     }
     const places = new maps.places.PlacesService(document.createElement('div'));
     const runSearch = (method, request) => new Promise((resolve) => {
@@ -2448,6 +2528,7 @@
     if(input) input.value = item.name;
     closeInstitutionSuggestions();
     syncInstitutionUi();
+    if(item?.placeId) void resolveInstitutionPlace(item);
     input?.focus();
   }
   function renderInstitutionSuggestions(items){
@@ -2552,7 +2633,12 @@
   function initInstitutionField(){
     const select = $('institutionSelect');
     if(!select) return;
-    select.addEventListener('change', () => { closeInstitutionSuggestions(); syncInstitutionUi(); });
+    select.addEventListener('change', () => {
+      closeInstitutionSuggestions();
+      syncInstitutionUi();
+      const picked = institutionOptionsByName.get(String(select.value || ''));
+      if(picked?.placeId) void resolveInstitutionPlace(picked);
+    });
     $('institutionCustom')?.addEventListener('input', debounce(() => syncInstitutionUi(), 250));
     bindInstitutionAutocomplete();
     $('institutionFindBtn')?.addEventListener('click', () => { void loadNearbyInstitutions(true); });
