@@ -295,6 +295,8 @@
   let currentUser = null;
   let currentPatientPreferences = null;
   let platformPricing = null;
+  let platformPricingGov = null;
+  let fareRulesGov = null;
   let fareRules = { ...DEFAULT_FARE_RULES };
   let facilityTimingContext={locations:{}};
   const selectedTimingPlaces=new Map();
@@ -1073,6 +1075,9 @@
 
   function getWaitingCharge(service, routeMetrics = estimateState){
     const { waitMinutes } = getCalculatedWaiting(routeMetrics, service);
+    const svcKey = normalizeService(service);
+    const govRate = getInstitutionName() && platformPricingGov ? platformPricingGov[svcKey] : null;
+    if(govRate) return NexusFare.getWaitingCharge(waitMinutes,govRate,fareRulesGov || fareRules,service);
     return NexusFare.getWaitingCharge(waitMinutes,getPricing(service),fareRules,service);
   }
 
@@ -1832,7 +1837,7 @@
   }
 
   function buildFareEstimateSignature(){
-    return [String($('bookingFuelProfile')?.value||''),normalizeService($('service')?.value),String($('pickup')?.value||'').trim(),getRouteDestinations().join('|'),String($('tripDate')?.value||''),String(tripType?.value||''),String(returnTripDate?.value||''),String(returnTripTime?.value||''),getLegAppointments().map((item) => item.appointmentTime).join('|'),getStopWaitMinutes().join('|'),Number(estimateState.fare||0).toFixed(2),Number(estimateState.miles||0).toFixed(2)].join('::');
+    return [String($('bookingFuelProfile')?.value||''),normalizeService($('service')?.value),getInstitutionName(),String($('pickup')?.value||'').trim(),getRouteDestinations().join('|'),String($('tripDate')?.value||''),String(tripType?.value||''),String(returnTripDate?.value||''),String(returnTripTime?.value||''),getLegAppointments().map((item) => item.appointmentTime).join('|'),getStopWaitMinutes().join('|'),Number(estimateState.fare||0).toFixed(2),Number(estimateState.miles||0).toFixed(2)].join('::');
   }
 
   function updateFareConfirmationState(){
@@ -2240,6 +2245,128 @@
     return platformPricing;
   }
 
+  // ---- Patient institution (competitive rate trigger) ----
+  // When the patient is at a healthcare institution (hospital,
+  // nursing home, rehab, assisted living, dialysis center…), the
+  // booking prices on the competitive rate set: the fare engine's
+  // resolveRateSet treats a named institutionName as 'gov'. The
+  // institution list is region-guided — Google Places healthcare
+  // institutions near the pickup address — with a free-fill option
+  // that counts exactly the same as a selected name.
+  const institutionCache = new Map();
+  function getInstitutionName(){
+    const select = $('institutionSelect');
+    if(!select) return '';
+    const value = String(select.value || '');
+    if(!value) return '';
+    if(value === '__custom__') return String($('institutionCustom')?.value || '').trim();
+    return value.trim();
+  }
+  function syncInstitutionUi(reprice = true){
+    const select = $('institutionSelect');
+    if(!select) return;
+    const customRow = $('institutionCustomRow');
+    if(customRow) customRow.hidden = select.value !== '__custom__';
+    const status = $('institutionStatus');
+    const name = getInstitutionName();
+    if(status){
+      status.textContent = name
+        ? `Institutional rate applied: this booking is priced on our competitive rate card for ${name}.`
+        : (select.value === '__custom__' ? 'Type the facility name — the institutional rate applies as soon as it is entered.' : '');
+    }
+    if(reprice) autoEstimate();
+  }
+  function renderInstitutionOptions(options){
+    const select = $('institutionSelect');
+    if(!select) return;
+    const current = select.value;
+    const customOption = select.querySelector('option[value="__custom__"]');
+    select.querySelectorAll('option[data-institution-option]').forEach((option) => option.remove());
+    options.forEach((opt) => {
+      const el = document.createElement('option');
+      el.value = opt.name;
+      el.textContent = opt.address ? `${opt.name} — ${opt.address}` : opt.name;
+      el.setAttribute('data-institution-option', '1');
+      select.insertBefore(el, customOption || null);
+    });
+    if(current && [...select.options].some((o) => o.value === current)) select.value = current;
+  }
+  async function loadNearbyInstitutions(force = false){
+    const status = $('institutionStatus');
+    const pickup = String($('pickup')?.value || '').trim();
+    if(!pickup){
+      if(status) status.textContent = 'Enter the pickup address first — the facility list is based on the pickup area.';
+      return;
+    }
+    const cacheKey = pickup.toLowerCase();
+    if(!force && institutionCache.has(cacheKey)){
+      renderInstitutionOptions(institutionCache.get(cacheKey));
+      return;
+    }
+    if(status) status.textContent = 'Looking for healthcare facilities near the pickup…';
+    try{
+      await loadMaps();
+      const maps = window.google?.maps;
+      if(!maps?.places?.PlacesService || !maps?.Geocoder) throw new Error('places-unavailable');
+      const center = await new Promise((resolve, reject) => {
+        new maps.Geocoder().geocode({ address: pickup }, (results, st) => {
+          if(st === 'OK' && results?.[0]?.geometry?.location) resolve(results[0].geometry.location);
+          else reject(new Error('geocode'));
+        });
+      });
+      const places = new maps.places.PlacesService(document.createElement('div'));
+      const search = (request) => new Promise((resolve) => {
+        places.nearbySearch(request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
+      });
+      const [hospitals, care] = await Promise.all([
+        search({ location: center, radius: 40000, type: 'hospital' }),
+        search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
+      ]);
+      const seen = new Map();
+      [...hospitals, ...care].forEach((r) => {
+        if(!r?.name || !r?.geometry?.location) return;
+        const key = r.place_id || r.name.toLowerCase();
+        if(seen.has(key)) return;
+        seen.set(key, {
+          name: r.name,
+          address: r.vicinity || r.formatted_address || '',
+          distance: Math.hypot(r.geometry.location.lat() - center.lat(), r.geometry.location.lng() - center.lng())
+        });
+      });
+      const options = [...seen.values()].sort((a, b) => a.distance - b.distance).slice(0, 12);
+      institutionCache.set(cacheKey, options);
+      renderInstitutionOptions(options);
+      if(status) status.textContent = options.length
+        ? `${options.length} healthcare facilities near the pickup — choose one, or choose "not listed" to type the name.`
+        : 'No facilities found near the pickup — choose "not listed" and type the facility name.';
+    }catch{
+      if(status) status.textContent = 'Nearby facility search is unavailable right now — choose "not listed" and type the facility name; the institutional rate will still apply.';
+    }
+  }
+  function applyInstitutionFromUrl(){
+    try{
+      const raw = String(new URLSearchParams(location.search).get('institution') || '').trim().slice(0, 200);
+      if(!raw) return;
+      const select = $('institutionSelect');
+      if(!select) return;
+      const custom = $('institutionCustom');
+      if(custom) custom.value = raw;
+      select.value = '__custom__';
+      syncInstitutionUi(false);
+      const status = $('institutionStatus');
+      if(status) status.textContent = `Institution from your Nex chat: ${raw} — the institutional rate is applied.`;
+    }catch{}
+  }
+  function initInstitutionField(){
+    const select = $('institutionSelect');
+    if(!select) return;
+    select.addEventListener('change', () => syncInstitutionUi());
+    $('institutionCustom')?.addEventListener('input', debounce(() => syncInstitutionUi(), 250));
+    $('institutionFindBtn')?.addEventListener('click', () => { void loadNearbyInstitutions(true); });
+    $('pickup')?.addEventListener('change', () => { if(String($('pickup')?.value || '').trim()) void loadNearbyInstitutions(); });
+    applyInstitutionFromUrl();
+  }
+
   function getServicePolicy(service){
     const key = normalizeService(service);
     const policies = fareRules?.servicePolicies || {};
@@ -2268,9 +2395,14 @@
       deadlineBasis:scheduleBasisInput?.value==='HANDOFF'?'HANDOFF':'APPOINTMENT',facilityPlaces:[$('pickup').value,...getRouteDestinations()].map(a=>selectedTimingPlaces.get(a)).filter(Boolean)};
     const booking={service,date:smartPickup?.date||dateStr,time:smartPickup?.time||pickupTime,
       pickup:$('pickup').value,destinations:getRouteDestinations(),appointmentDate:dateStr,appointmentTime:appointmentTimeInput?.value,
+      institutionName:getInstitutionName()||undefined,
       timingContext:facilityTimingContext,tripType:tripType?.value,returnTripDate:returnTripDate?.value,returnTripTime:returnTripTime?.value,
       returnTimePending:tripType?.value==='ROUND_TRIP'&&!returnTripTime?.value};
-    const result=NexusFare.calculateBooking(booking,inputs,{pricing:{[service]:getPricing(service)},fareRules});
+    const svcKey=normalizeService(service);
+    const govRate=platformPricingGov?platformPricingGov[svcKey]:null;
+    const result=NexusFare.calculateBooking(booking,inputs,{pricing:{[service]:getPricing(service)},fareRules,
+      pricingGov:govRate?{[svcKey]:govRate,[service]:govRate}:undefined,
+      fareRulesGov:fareRulesGov||undefined});
     return {...result,inputs};
   }
 
@@ -2298,6 +2430,12 @@
       if(data?.fareRules && typeof data.fareRules === 'object'){
         fareRules = data.fareRules;
         if($('handoffScheduleOption')){$('handoffScheduleOption').hidden=!fareRules.smartTiming?.enabled;$('handoffScheduleOption').disabled=!fareRules.smartTiming?.enabled;}
+      }
+      if(data?.pricingGov && typeof data.pricingGov === 'object'){
+        platformPricingGov = data.pricingGov;
+      }
+      if(data?.fareRulesGov && typeof data.fareRulesGov === 'object'){
+        fareRulesGov = data.fareRulesGov;
       }
       if(data?.organization && typeof data.organization === 'object'){
         const yardAddress = String(data.organization.yardAddress || '').trim();
@@ -4191,6 +4329,7 @@
       alternatePhone: window.NexusPhone?.normalize($('alternatePhone')?.value) || $('alternatePhone')?.value.trim() || null,
       alternateEmail: $('alternateEmail')?.value.trim() || null,
       payerType: $('payerType')?.value || 'SELF_PAY',
+      institutionName: getInstitutionName() || null,
       facilityId: window.NexusBookingFacility?.getFacilityId() || null,
       insuranceCarrier: String(insuranceCarrier?.value || '').trim(),
       tripType: String(tripType?.value || 'ONE_WAY').toUpperCase(),
@@ -4943,6 +5082,7 @@
     });
     // Optional map services must not block the section controls or checkout return.
     void initAddressAutocomplete();
+    initInstitutionField();
     void initTelemetry();
     await restoreCheckoutBooking();
     const params=new URLSearchParams(location.search);

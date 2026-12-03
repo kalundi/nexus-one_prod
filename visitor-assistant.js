@@ -919,6 +919,7 @@
       durationMinutes: p.durationMinutes || 0
     };
     if (p.returnMiles) inputs.returnMiles = p.returnMiles;
+    if (p.institutionName) inputs.institutionName = p.institutionName;
     ['pickupState', 'dropoffState', 'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng'].forEach(function (k) {
       if (p[k] != null && p[k] !== '') inputs[k] = p[k];
     });
@@ -929,7 +930,11 @@
   function addEstimateActions() {
     var actions = document.createElement('div');
     actions.className = 'nvaEstActions';
-    actions.innerHTML = '<a class="nvaEstBook nvaBookBtn" href="' + BOOKING_URL + '" target="_blank" rel="noopener">Book a Ride \u2014 exact quote</a>';
+    // Carry a named institution into the booking app so it opens
+    // with the institution set and competitive pricing applied.
+    var institution = lastEstimate && lastEstimate.inputs && lastEstimate.inputs.institutionName;
+    var href = institution ? BOOKING_URL + '/?institution=' + encodeURIComponent(institution) : BOOKING_URL;
+    actions.innerHTML = '<a class="nvaEstBook nvaBookBtn" href="' + href + '" target="_blank" rel="noopener">Book a Ride \u2014 exact quote</a>';
     log.appendChild(actions);
   }
 
@@ -1139,6 +1144,8 @@
 
   var STEP_PROMPTS = {
     pickup: 'Where should we pick you up? A street address with city and state works, or a place name \u2014 like \u201cthe Washington Monument\u201d or \u201cCostco in Germantown\u201d.',
+    facilityAsk: 'One quick thing: is the patient at a healthcare facility \u2014 a hospital, nursing home, rehab, assisted living, or dialysis center? Trips from a facility are priced at our institutional rate, which is lower.',
+    facilityPick: 'Which facility? Tap one near your pickup below, or just type the name \u2014 if it isn\u2019t listed, type it exactly and I\u2019ll use it as written.',
     dropoff: 'Got it. And where are you headed? The drop-off address, or a place name the same way.',
     service: 'What type of ride is it? Tap one below, or type it.',
     tripType: 'One way, or round trip?',
@@ -1173,6 +1180,20 @@
         defs = [COST_PROMPT, 'What services do you offer?', 'What areas do you serve?', 'What are your hours?', 'How does booking work?']
           .map(function (q) { return { label: q, action: function () { handleUserText(q); } }; });
       }
+    } else if (flow.step === 'facilityAsk') {
+      defs = [
+        { label: 'Yes \u2014 at a facility', action: function () { if (!busy) { addMessage('Yes \u2014 at a facility', 'user'); beginFacilityPick(); } } },
+        { label: 'No \u2014 at home', action: function () { if (!busy) { addMessage('No \u2014 at home', 'user'); setInstitution(''); } } },
+        { label: 'Cancel estimate', action: cancelFlow }
+      ];
+    } else if (flow.step === 'facilityOptions') {
+      defs = (flow.facilityOptions || []).map(function (p) {
+        return {
+          label: p.name,
+          action: function () { if (!busy) { addMessage(p.name, 'user'); setInstitution(p.name); } }
+        };
+      });
+      defs.push({ label: 'Cancel estimate', action: cancelFlow });
     } else if (flow.step === 'placePickup' || flow.step === 'placeDropoff') {
       var placeWhich = flow.step === 'placePickup' ? 'pickup' : 'dropoff';
       defs = (flow.placeOptions || []).map(function (p) {
@@ -1221,6 +1242,8 @@
   PLACEHOLDER_LABELS['Date and time, e.g. Nov 8 at 2 PM\u2026'] = 'Pickup date and time';
   PLACEHOLDER_LABELS['Pickup time, e.g. 10:30 AM\u2026'] = 'Pickup time';
   PLACEHOLDER_LABELS['Tap a place above, or type again\u2026'] = 'Choose a place above, or type an address';
+  PLACEHOLDER_LABELS['Yes or no\u2026'] = 'Whether the patient is at a healthcare facility';
+  PLACEHOLDER_LABELS['Facility name\u2026'] = 'Name of the healthcare facility';
 
   function setPlaceholder(text) {
     input.setAttribute('placeholder', text);
@@ -1242,7 +1265,7 @@
 
   function startEstimateFlow() {
     trackNex('nex_estimate_started');
-    flow = { step: 'pickup', pickup: '', dropoff: '', service: '', tripType: '', date: '', time: '', pendingDate: '', geoFails: { pickup: 0, dropoff: 0 }, pickupPlace: null, dropoffPlace: null, placeOptions: null, route: null };
+    flow = { step: 'pickup', pickup: '', dropoff: '', service: '', tripType: '', date: '', time: '', pendingDate: '', geoFails: { pickup: 0, dropoff: 0 }, pickupPlace: null, dropoffPlace: null, placeOptions: null, route: null, institutionName: '', facilityOptions: null };
     renderChips();
     addMessage('I can work out a rough estimate right here \u2014 no need to open the booking app first. I just need a few details. (Availability itself is confirmed when you book.)\n\n' + STEP_PROMPTS.pickup, 'bot');
     setPlaceholder('Pickup address\u2026');
@@ -1262,7 +1285,8 @@
       service: inp.service, tripType: inp.tripType, date: inp.date, time: inp.time,
       pendingDate: '', geoFails: { pickup: 0, dropoff: 0 },
       pickupPlace: null, dropoffPlace: null, placeOptions: null, route: lastRoute,
-      pickupEntered: inp.pickup, dropoffEntered: inp.dropoff, addressChange: which
+      pickupEntered: inp.pickup, dropoffEntered: inp.dropoff, addressChange: which,
+      institutionName: inp.institutionName || '', facilityOptions: null
     };
     flow[which] = '';
     renderChips();
@@ -1556,6 +1580,85 @@
     return p.name || p.formatted;
   }
 
+  // After a fresh pickup is accepted (not an address change on a
+  // priced trip), ask whether the patient is at a healthcare
+  // facility before moving to the drop-off: a named institution
+  // switches the estimate to the competitive (institutional) rate.
+  function askFacility(pending, prefix) {
+    flow.step = 'facilityAsk';
+    renderChips();
+    var msg = (prefix ? prefix + '\n\n' : '') + STEP_PROMPTS.facilityAsk;
+    if (pending) fillPending(pending, msg); else addMessage(msg, 'bot');
+    setPlaceholder('Yes or no\u2026');
+  }
+
+  function setInstitution(name) {
+    flow.institutionName = name || '';
+    flow.step = 'dropoff';
+    renderChips();
+    if (name) addMessage('Got it \u2014 ' + name + '. I\u2019ll price this at our institutional rate.\n\n' + STEP_PROMPTS.dropoff, 'bot');
+    else addMessage(STEP_PROMPTS.dropoff, 'bot');
+    setPlaceholder('Drop-off address\u2026');
+  }
+
+  function beginFacilityPick() {
+    flow.step = 'facilityPick';
+    renderChips();
+    addMessage(STEP_PROMPTS.facilityPick, 'bot');
+    setPlaceholder('Facility name\u2026');
+    loadFacilityOptions();
+  }
+
+  // Region-guided institution list: Google Places healthcare
+  // institutions near the pickup (its resolved place when known,
+  // otherwise a geocode of the entered pickup), nearest first.
+  // Best-effort only — if Places is unavailable the free-fill name
+  // the visitor types still counts exactly the same.
+  function loadFacilityOptions() {
+    loadMaps().then(function (maps) {
+      if (!maps.places || !maps.places.PlacesService) return;
+      var centerPromise;
+      if (flow && flow.pickupPlace && flow.pickupPlace.lat != null) {
+        centerPromise = Promise.resolve(new maps.LatLng(flow.pickupPlace.lat, flow.pickupPlace.lng));
+      } else if (flow) {
+        centerPromise = geocode(maps, flow.pickup, 'pickup').then(function (g) { return new maps.LatLng(g.lat, g.lng); });
+      } else return;
+      return centerPromise.then(function (center) {
+        var service = new maps.places.PlacesService(document.createElement('div'));
+        var search = function (req) {
+          return new Promise(function (resolve) {
+            service.nearbySearch(req, function (results, status) {
+              resolve(status === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []);
+            });
+          });
+        };
+        return Promise.all([
+          search({ location: center, radius: 40000, type: 'hospital' }),
+          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
+        ]).then(function (both) {
+          if (!flow || flow.step !== 'facilityPick') return;
+          var seen = {};
+          var options = [];
+          both[0].concat(both[1]).forEach(function (r) {
+            if (!r || !r.name || !r.geometry || !r.geometry.location) return;
+            var key = r.place_id || r.name.toLowerCase();
+            if (seen[key]) return;
+            seen[key] = 1;
+            options.push({
+              name: r.name,
+              formatted: r.vicinity ? r.name + ', ' + r.vicinity : r.name,
+              lat: r.geometry.location.lat(), lng: r.geometry.location.lng(),
+              dist: Math.hypot(r.geometry.location.lat() - center.lat(), r.geometry.location.lng() - center.lng())
+            });
+          });
+          options.sort(function (a, b) { return a.dist - b.dist; });
+          flow.facilityOptions = options.slice(0, 5);
+          if (flow.facilityOptions.length) { flow.step = 'facilityOptions'; renderChips(); }
+        });
+      });
+    }).catch(function () { /* free-fill still works */ });
+  }
+
   // Today's behavior for a raw entry: store it and move on.
   function acceptRawAddress(which, q) {
     flow[which] = q;
@@ -1563,6 +1666,7 @@
     flow[which + 'Place'] = null;
     if (maybeResubmit()) return;
     if (which === 'pickup') {
+      if (!flow.addressChange) { askFacility(null, null); return; }
       flow.step = 'dropoff';
       renderChips();
       addMessage(STEP_PROMPTS.dropoff, 'bot');
@@ -1584,6 +1688,7 @@
       return;
     }
     if (which === 'pickup') {
+      if (!flow.addressChange) { askFacility(pending, echo); return; }
       flow.step = 'dropoff';
       renderChips();
       if (pending) fillPending(pending, echo + '\n\n' + STEP_PROMPTS.dropoff);
@@ -1742,6 +1847,7 @@
             var payload = {
               pickup: flow.pickup, dropoff: flow.dropoff,
               service: flow.service, tripType: flow.tripType,
+              institutionName: flow.institutionName || '',
               date: flow.date, time: flow.time,
               loadedMiles: out.miles, durationMinutes: out.minutes,
               pickupState: from.state, dropoffState: to.state,
@@ -1789,6 +1895,20 @@
       if (q.length < 6) { addMessage('Tap one of the places above, or type a street address or a more specific place name.', 'bot'); return; }
       if (looksLikeStreetAddress(q)) { acceptRawAddress(pwhich, q); return; }
       resolvePlace(pwhich, q);
+      return;
+    }
+    if (flow.step === 'facilityAsk') {
+      if (/^(no|nope|not)\b/.test(lower) || /\bnot at\b/.test(lower) || /\bat home\b/.test(lower) || /\bhome\b/.test(lower) && !/\bnursing home\b/.test(lower)) { setInstitution(''); return; }
+      if (/\b(yes|yeah|yep|sure|facility|hospital|nursing|rehab|assisted|dialysis|clinic|center|centre|medical)\b/.test(lower)) { beginFacilityPick(); return; }
+      addMessage('Just a yes or no works \u2014 is the patient at a healthcare facility like a hospital, nursing home, or rehab?', 'bot');
+      return;
+    }
+    if (flow.step === 'facilityPick' || flow.step === 'facilityOptions') {
+      // A typed reply is a free-fill facility name: it counts exactly
+      // the same as tapping one of the suggested facilities.
+      var facilityName = q.trim();
+      if (facilityName.length < 2) { addMessage('Please tap a facility above, or type its name.', 'bot'); return; }
+      setInstitution(facilityName);
       return;
     }
     if (flow.step === 'service') {

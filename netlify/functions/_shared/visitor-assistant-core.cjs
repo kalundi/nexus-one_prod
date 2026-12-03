@@ -654,6 +654,7 @@ function stateSummary(state) {
     `The visitor already has a rough estimate in this conversation: ${label} ride, ` +
     `${inputs.tripType === 'ROUND_TRIP' ? 'round trip' : 'one way'}, pickup at "${inputs.pickupResolved}", drop-off at "${inputs.dropoffResolved}", ` +
     `about ${inputs.loadedMiles} road miles, pickup on ${inputs.date} at ${inputs.time}. ` +
+    (inputs.institutionName ? `The patient is at ${inputs.institutionName}, so the institutional (competitive) rate applies. ` : '') +
     `The estimate tool priced it at about $${result.displayTotal} (a rough estimate, not a final quote).`
   );
 }
@@ -791,7 +792,8 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
       pickupLat: inputs.pickupLat,
       pickupLng: inputs.pickupLng,
       dropoffLat: inputs.dropoffLat,
-      dropoffLng: inputs.dropoffLng
+      dropoffLng: inputs.dropoffLng,
+      institutionName: inputs.institutionName || ''
     }, ip);
     return { result, inputs };
   }

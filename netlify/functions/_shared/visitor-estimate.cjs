@@ -37,6 +37,14 @@
  *    platform defaults) comes from the fare engine itself, which reads
  *    the pickup date/time in America/New_York against the platform's
  *    7 AM–7 PM regular-hours window.
+ *  - Institutional pricing (owner directive, 2026-12-03): when the
+ *    visitor names the healthcare institution the patient is at
+ *    (institutionName), the estimate uses the competitive rate set
+ *    (pricingGov + fareRulesGov from the same settings row) — no
+ *    modeled deadhead, no card fee, no premiums — and the booking
+ *    link carries the institution so the booking app opens with the
+ *    same rate applied. No institution named: standard pricing,
+ *    exactly as before.
  *
  * Privacy: inputs are used for this calculation only. Nothing is
  * logged, stored, or written to the database — the settings read is
@@ -62,6 +70,25 @@ const DEFAULT_PRICING = {
   bls: { label: 'BLS Ambulance', base: 1125, includedMiles: 0, perMile: 18.5, waitPer15: 50 },
   als1: { label: 'ALS I Ambulance', base: 1395, includedMiles: 0, perMile: 21.5, waitPer15: 62.5 },
   als2: { label: 'ALS II Ambulance', base: 1450, includedMiles: 0, perMile: 24.5, waitPer15: 75 }
+};
+
+// Competitive (institutional) default pricing — copied from
+// DEFAULT_PRICING_GOV in netlify/functions/api.cjs (PR #212/#213).
+// Used when the visitor names the healthcare institution the patient
+// is at: the trip then prices on this set, with the competitive fare
+// rules (no deadhead, no fuel surcharge, no percentage premiums, no
+// card fee) derived from the standard rules in mergeSettings below.
+const DEFAULT_PRICING_GOV = {
+  wheelchair: { label: 'Wheelchair Transportation', base: 75, includedMiles: 5, perMile: 3.25, waitPer15: 12.5 },
+  ambulatory: { label: 'Ambulatory Transportation', base: 55, includedMiles: 5, perMile: 3, waitPer15: 12.5 },
+  facility_transfer: { label: 'Facility-to-Facility Transfer (Routine IFT)', base: 165, includedMiles: 8, perMile: 5.25, waitPer15: 35 },
+  facility_transfer_critical: { label: 'Facility-to-Facility Transfer (High-Acuity IFT)', base: 340, includedMiles: 8, perMile: 8.75, waitPer15: 50 },
+  broda: { label: 'Broda Chair Transportation', base: 165, includedMiles: 8, perMile: 5.5, waitPer15: 18 },
+  stretcher: { label: 'Stretcher Transportation', base: 345, includedMiles: 5, perMile: 4, waitPer15: 18.75 },
+  bariatric: { label: 'Bariatric Transportation', base: 350, includedMiles: 5, perMile: 4, waitPer15: 18.75 },
+  bls: { label: 'BLS Ambulance', base: 1125, includedMiles: 0, perMile: 18.5, waitPer15: 35 },
+  als1: { label: 'ALS I Ambulance', base: 1395, includedMiles: 0, perMile: 21.5, waitPer15: 40 },
+  als2: { label: 'ALS II Ambulance', base: 1450, includedMiles: 0, perMile: 24.5, waitPer15: 45 }
 };
 
 const DEFAULT_SERVICE_POLICIES = {
@@ -174,7 +201,44 @@ function mergeSettings(raw) {
     }
   }
   fareRules.servicePolicies = policies;
-  return { pricing, fareRules };
+  // Competitive set: same field-by-field overlay over the gov
+  // defaults, and gov fare rules derived from the merged standard
+  // rules exactly as api.cjs derives them — every charge the
+  // competitive card drops is zeroed, operational settings follow
+  // the standard rules. A stored fareRulesGov row may restate its
+  // own charge fields; those win over the derived zeros.
+  const pricingGov = {};
+  for (const [key, base] of Object.entries(DEFAULT_PRICING_GOV)) {
+    const over = src.pricingGov && typeof src.pricingGov === 'object' ? src.pricingGov[key] || {} : {};
+    pricingGov[key] = {
+      label: typeof over.label === 'string' && over.label ? over.label : base.label,
+      base: num(over.base, base.base),
+      includedMiles: num(over.includedMiles, base.includedMiles),
+      perMile: num(over.perMile, base.perMile),
+      waitPer15: num(over.waitPer15, base.waitPer15)
+    };
+  }
+  const fareRulesGov = {
+    ...fareRules,
+    fuelSurchargePerMile: 0,
+    vehicleFuelRatesPerMile: Object.fromEntries(Object.keys(fareRules.vehicleFuelRatesPerMile).map(key => [key, 0])),
+    afterHoursSurchargePct: 0,
+    weekendSurchargePct: 0,
+    holidaySurchargePct: 0,
+    freeWaitMinutes: 0,
+    deadheadRatePct: 0,
+    shortNoticeSurchargePct: 0,
+    cardProcessingFeePct: 0,
+    trafficOverageFeePerHour: 0,
+    servicePolicies: Object.fromEntries(Object.entries(policies).map(([key, policy]) => [key, {
+      ...policy, freeWaitMinutes: 0, afterHoursSurchargePct: 0, weekendSurchargePct: 0, holidaySurchargePct: 0, trafficOverageFeePerHour: 0
+    }]))
+  };
+  const govSrc = src.fareRulesGov && typeof src.fareRulesGov === 'object' ? src.fareRulesGov : {};
+  for (const key of ['fuelSurchargePerMile', 'afterHoursSurchargePct', 'weekendSurchargePct', 'holidaySurchargePct', 'freeWaitMinutes', 'deadheadRatePct', 'shortNoticeSurchargePct', 'cardProcessingFeePct', 'trafficOverageFeePerHour']) {
+    if (typeof govSrc[key] === 'number') fareRulesGov[key] = num(govSrc[key], fareRulesGov[key]);
+  }
+  return { pricing, fareRules, pricingGov, fareRulesGov };
 }
 
 // Default settings source: the live platform settings row. Any failure
@@ -265,6 +329,11 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     if (!serviceKey) {
       return { status: 400, body: { mode: 'needs_input', error: 'Please choose the ride type: ambulatory, wheelchair, stretcher, bariatric, or ambulance.' } };
     }
+    // A named patient institution (hospital, nursing home, rehab,
+    // assisted living…) switches this estimate to the competitive
+    // (institutional) rate set — the same trigger the booking app
+    // and the fare engine's resolveRateSet use.
+    const institutionName = String(body.institutionName || '').trim().slice(0, 300);
     const tripType = String(body.tripType || 'ONE_WAY').trim().toUpperCase() === 'ROUND_TRIP' ? 'ROUND_TRIP' : 'ONE_WAY';
     const date = String(body.date || '').trim();
     const time = String(body.time || '').trim();
@@ -306,10 +375,12 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     }
 
     const settings = await loadSettings();
-    const rate = settings.pricing[serviceKey];
+    const useGov = Boolean(institutionName) && Boolean(settings.pricingGov && settings.pricingGov[serviceKey]);
+    const rate = useGov ? settings.pricingGov[serviceKey] : settings.pricing[serviceKey];
     if (!rate) {
       return { status: 503, body: { error: `Pricing for that ride type is unavailable right now. Please call ${MAIN_PHONE} and the team will quote it.` } };
     }
+    const effectiveRules = useGov ? settings.fareRulesGov : settings.fareRules;
     const duration = Number.isFinite(Number(body.durationMinutes)) && Number(body.durationMinutes) > 0 ? Number(body.durationMinutes) : 0;
     const leg = miles => ({ miles, durationMinutes: duration, trafficDurationMinutes: duration });
     const passengerLegs = tripType === 'ROUND_TRIP' ? [leg(loadedMiles), leg(returnMiles)] : [leg(loadedMiles)];
@@ -317,7 +388,7 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
       service: serviceKey,
       miles: loadedMiles,
       date, time, rate,
-      rules: settings.fareRules,
+      rules: effectiveRules,
       tripType,
       returnDate: date,
       returnTime: time,
@@ -336,9 +407,11 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     // service the chat offers — keeps the earlier return-to-yard proxy
     // exactly: the modeled miles are billed as they stand.
     const deadheadAllowanceApplies = ['ambulatory', 'wheelchair', 'stretcher', 'bariatric'].includes(serviceKey);
-    const deadheadMiles = deadheadAllowanceApplies ? Math.max(0, modeledDeadheadMiles - DEADHEAD_ALLOWANCE_MILES) : modeledDeadheadMiles;
+    // Competitive (institutional) pricing charges no deadhead at
+    // all, so the modeled-empty-miles proxy is skipped entirely.
+    const deadheadMiles = useGov ? 0 : deadheadAllowanceApplies ? Math.max(0, modeledDeadheadMiles - DEADHEAD_ALLOWANCE_MILES) : modeledDeadheadMiles;
     const deadheadCharge = deadheadMiles * Number(rate.perMile || 0);
-    const cardPct = Number(fare.taxRatePct ?? settings.fareRules.cardProcessingFeePct ?? 0);
+    const cardPct = Number(fare.taxRatePct ?? effectiveRules.cardProcessingFeePct ?? 0);
     const total = (Number(fare.subtotal || 0) + deadheadCharge) * (1 + cardPct / 100);
     const displayTotal = roundEstimate(total);
     const service = SERVICE_TYPES[serviceKey];
@@ -375,10 +448,14 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
         ? `, and estimated deadhead \u2014 the empty miles to reach you and return afterwards, figured at about ${fmtMiles(deadheadMiles)} miles (50% of the trip distance)`
         : `, and estimated deadhead \u2014 the empty miles back to the yard after drop-off, billed at half and figured at about ${fmtMiles(deadheadMiles)} miles`;
     }
+    const institutionSentence = useGov
+      ? ` Because the patient is at ${institutionName}, this is priced at our institutional rate \u2014 the competitive rate for healthcare-facility trips, with no deadhead or card-processing fees figured in.`
+      : '';
+    const bookingLink = useGov ? `${BOOKING_URL}/?institution=${encodeURIComponent(institutionName)}` : BOOKING_URL;
     const answer =
       `For ${article} ${service.label} ride, ${milesLine}, with pickup on ${formatDate(date)} at ${formatTime(time)}, your rough estimate is about $${displayTotal}.\n\n` +
-      `How I got there: the ${service.label} base fare, plus ${includedLine}, fuel${deadheadClause}.${premiumSentence}${shortNoticeSentence}\n\n` +
-      `That is a rough estimate, not a final quote. For the exact quote, your reservation and booking, use the booking app at ${BOOKING_URL} \u2014 or call ${MAIN_PHONE} and the team will set it up.`;
+      `How I got there: the ${service.label} base fare, plus ${includedLine}${useGov ? '' : ', fuel'}${deadheadClause}.${premiumSentence}${shortNoticeSentence}${institutionSentence}\n\n` +
+      `That is a rough estimate, not a final quote. For the exact quote, your reservation and booking, use the booking app at ${bookingLink} \u2014 or call ${MAIN_PHONE} and the team will set it up.`;
 
     return {
       status: 200,
@@ -395,7 +472,9 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
           deadheadMiles: Math.round(deadheadMiles * 10) / 10,
           premiumReason: premiumReason || null,
           premiumPct: premiumAmountApplies(fare) ? premiumPct : 0,
-          shortNotice: Number(fare.shortNoticeCharge || 0) > 0
+          shortNotice: Number(fare.shortNoticeCharge || 0) > 0,
+          rateSet: useGov ? 'gov' : 'standard',
+          institutionName: useGov ? institutionName : null
         }
       }
     };
@@ -413,5 +492,6 @@ module.exports = {
   roundEstimate,
   straightLineMiles,
   SERVICE_TYPES,
-  DEFAULT_PRICING
+  DEFAULT_PRICING,
+  DEFAULT_PRICING_GOV
 };

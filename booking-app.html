@@ -1054,6 +1054,20 @@ Destination: -</p>
           <input id="pickup" name="pickup" placeholder="Pickup address" autocomplete="off" required>
           <div id="pickupSuggestionsPanel" class="suggestions" hidden></div>
         </div>
+        <div class="field" id="institutionField">
+          <label for="institutionSelect">Is the patient at a healthcare facility? <span style="font-size:12px;color:#888">(optional — trips from a hospital, nursing home, rehab or other healthcare institution are priced at our institutional rate)</span></label>
+          <select id="institutionSelect">
+            <option value="">No — the patient is not at a facility</option>
+            <option value="__custom__">Yes — my facility is not listed (type its name)</option>
+          </select>
+          <div id="institutionCustomRow" hidden style="margin-top:8px">
+            <input id="institutionCustom" name="institutionCustom" type="text" autocomplete="off" placeholder="Facility, hospital or nursing home name">
+          </div>
+          <div class="authActions" style="margin-top:8px">
+            <button type="button" class="secondary" id="institutionFindBtn">Find facilities near the pickup</button>
+          </div>
+          <p class="subtle" id="institutionStatus" role="status" aria-live="polite"></p>
+        </div>
         <div class="field autocompleteField">
           <label for="destination">Destination <span class="requiredMark">*</span></label>
           <input id="destination" name="destination" placeholder="Destination address" autocomplete="off" required>
