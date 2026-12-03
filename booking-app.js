@@ -2369,7 +2369,7 @@
       renderInstitutionOptions(institutionCache.get(cacheKey));
       return;
     }
-    if(status) status.textContent = 'Looking for healthcare facilities nearby…';
+    if(status) status.textContent = 'Looking for facilities nearby…';
     try{
       await loadMaps();
       const maps = window.google?.maps;
@@ -2381,22 +2381,31 @@
       let center = null;
       let hospitals = [];
       let care = [];
+      let gov = [];
       if(anchor){
         center = await geocodeAddressCenter(anchor);
-        [hospitals, care] = await Promise.all([
+        let govKeyword = [];
+        [hospitals, care, gov, govKeyword] = await Promise.all([
           search({ location: center, radius: 40000, type: 'hospital' }),
-          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
+          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' }),
+          search({ location: center, radius: 40000, type: 'local_government_office' }),
+          search({ location: center, radius: 40000, keyword: 'government agency rehabilitation services social services health department veterans' })
         ]);
+        gov = [...gov, ...govKeyword];
       }else{
         const textSearch = (request) => new Promise((resolve) => {
           places.textSearch(request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
         });
-        care = await textSearch({ query: 'hospital nursing home rehabilitation assisted living dialysis Maryland' });
+        [care, gov] = await Promise.all([
+          textSearch({ query: 'hospital nursing home rehabilitation assisted living dialysis Maryland' }),
+          textSearch({ query: 'government agency rehabilitation services social services health department Maryland' })
+        ]);
         center = care.find((r) => r?.geometry?.location)?.geometry?.location || null;
       }
       const seen = new Map();
-      [...hospitals, ...care].forEach((r) => {
+      [...hospitals, ...care, ...gov].forEach((r) => {
         if(!r?.name || !r?.geometry?.location) return;
+        if(!isInstitutionPlace(r)) return;
         const key = r.place_id || r.name.toLowerCase();
         if(seen.has(key)) return;
         seen.set(key, {
@@ -2410,7 +2419,7 @@
       institutionCache.set(cacheKey, options);
       renderInstitutionOptions(options);
       if(status) status.textContent = options.length
-        ? `${options.length} healthcare facilities nearby — choose one and it becomes the pickup, or choose "not listed" to type the name.`
+        ? `${options.length} facilities nearby — choose one and it becomes the pickup, or choose "not listed" to type the name.`
         : 'No facilities found nearby — choose "not listed" and type the facility name.';
     }catch{
       if(status) status.textContent = 'Nearby facility search is unavailable right now — choose "not listed" and type the facility name; the institutional rate will still apply.';
@@ -2418,7 +2427,8 @@
   }
   // ---- Institution name type-ahead (autocomplete) ----
   // As the user types the facility name, suggest matching healthcare
-  // institutions near the pickup region from Google Places. Picking a
+  // and government institutions (hospitals, DORS, health departments)
+  // near the pickup region from Google Places. Picking a
   // suggestion fills the name and applies the institution exactly like
   // a typed (free-fill) name does — the competitive rate follows from
   // getInstitutionName() either way.
@@ -2441,14 +2451,36 @@
   }
   const INSTITUTION_PLACE_TYPES = ['hospital', 'health', 'nursing_home', 'doctor'];
   const INSTITUTION_NAME_PATTERN = /hospital|medical|nursing|rehab|health|clinic|dialysis|hospice|assisted living|senior living|memory care|skilled nursing|care cent(er|re)/i;
+  // Government institutions are part of the same population — DORS
+  // (Maryland Division of Rehabilitation Services), county health
+  // departments, VA facilities, social/human services offices: their
+  // trips price on the institutional rate too. Generic government
+  // buildings (post offices, DMVs, courthouses, police/fire stations)
+  // stay out unless the name matches the health / social-service /
+  // rehabilitation pattern.
+  const INSTITUTION_GOV_TYPES = ['local_government_office', 'government_office'];
+  const INSTITUTION_GOV_NAME_PATTERN = /department of|division of|\bagency\b|rehabilitation|vocational|social services|human services|public health|health department|veterans|\bVA\b/i;
+  const INSTITUTION_STRONG_NAME_PATTERN = /rehabilitation|vocational|social services|human services|public health|health department|department of health/i;
+  const INSTITUTION_EXCLUDED_TYPES = ['post_office', 'courthouse', 'police', 'fire_station'];
+  const INSTITUTION_EXCLUDED_NAME_PATTERN = /post office|postal|motor vehicle|\bDMV\b|\bMVA\b|courthouse|police|fire (station|department)/i;
+  function isInstitutionPlace(r){
+    if(!r?.name) return false;
+    const types = Array.isArray(r.types) ? r.types : [];
+    const strong = INSTITUTION_STRONG_NAME_PATTERN.test(r.name);
+    if(types.some((t) => INSTITUTION_EXCLUDED_TYPES.includes(t))) return strong;
+    if(INSTITUTION_EXCLUDED_NAME_PATTERN.test(r.name)) return strong;
+    if(types.some((t) => INSTITUTION_PLACE_TYPES.includes(t))) return true;
+    if(INSTITUTION_NAME_PATTERN.test(r.name)) return true;
+    if(types.some((t) => INSTITUTION_GOV_TYPES.includes(t))) return true;
+    if(types.includes('city_hall')) return INSTITUTION_GOV_NAME_PATTERN.test(r.name);
+    return INSTITUTION_GOV_NAME_PATTERN.test(r.name);
+  }
   function filterInstitutionSuggestions(results, query, center){
     const q = String(query || '').trim().toLowerCase();
     const seen = new Map();
     (Array.isArray(results) ? results : []).forEach((r) => {
       if(!r?.name) return;
-      const types = Array.isArray(r.types) ? r.types : [];
-      const typeOk = types.some((t) => INSTITUTION_PLACE_TYPES.includes(t));
-      if(!typeOk && !INSTITUTION_NAME_PATTERN.test(r.name)) return;
+      if(!isInstitutionPlace(r)) return;
       const key = r.place_id || r.name.toLowerCase();
       if(seen.has(key)) return;
       let distance = Number.POSITIVE_INFINITY;
@@ -2489,14 +2521,20 @@
     });
     let raw = [];
     if(center){
-      const [byText, byNearby] = await Promise.all([
+      const [byText, byNearby, byGovType, byGovText] = await Promise.all([
         runSearch('textSearch', { query: q, location: center, radius: 40000 }),
-        runSearch('nearbySearch', { location: center, radius: 40000, keyword: q })
+        runSearch('nearbySearch', { location: center, radius: 40000, keyword: q }),
+        runSearch('nearbySearch', { location: center, radius: 40000, type: 'local_government_office', keyword: q }),
+        runSearch('textSearch', { query: `${q} government agency rehabilitation social services`, location: center, radius: 40000 })
       ]);
-      raw = [...byText, ...byNearby];
+      raw = [...byText, ...byNearby, ...byGovType, ...byGovText];
     }else{
       // No pickup to anchor on yet — bias the text search to the service region.
-      raw = await runSearch('textSearch', { query: `${q} healthcare Maryland` });
+      const [byHealth, byGov] = await Promise.all([
+        runSearch('textSearch', { query: `${q} healthcare Maryland` }),
+        runSearch('textSearch', { query: `${q} government agency Maryland` })
+      ]);
+      raw = [...byHealth, ...byGov];
     }
     const options = filterInstitutionSuggestions(raw, q, center);
     institutionSuggestCache.set(cacheKey, options);

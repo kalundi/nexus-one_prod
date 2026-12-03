@@ -1051,13 +1051,13 @@ body.nexBookingConversationOpen .nexusLanguageControl{display:none!important}
         <p class="sectionSummary" id="pickupDropoffSummary">Pickup: -
 Destination: -</p>
         <div class="field" id="institutionField">
-          <label for="institutionSelect">Is the patient at a healthcare facility? <span style="font-size:12px;color:#888">(asked first — if the patient is at a hospital, nursing home, rehab or other healthcare institution, that facility becomes the pickup and the trip is priced at our institutional rate)</span></label>
+          <label for="institutionSelect">Is the patient at a healthcare facility? <span style="font-size:12px;color:#888">(asked first — if the patient is at a hospital, nursing home, rehab, other healthcare institution, or a government institution like DORS or a health department, that facility becomes the pickup and the trip is priced at our institutional rate)</span></label>
           <select id="institutionSelect">
             <option value="">No — the patient is not at a facility</option>
             <option value="__custom__">Yes — my facility is not listed (type its name)</option>
           </select>
           <div id="institutionCustomRow" hidden style="margin-top:8px;position:relative">
-            <input id="institutionCustom" name="institutionCustom" type="text" autocomplete="off" placeholder="Facility, hospital or nursing home name" role="combobox" aria-expanded="false" aria-controls="institutionSuggestionsPanel" aria-autocomplete="list">
+            <input id="institutionCustom" name="institutionCustom" type="text" autocomplete="off" placeholder="Facility, hospital, nursing home or agency name" role="combobox" aria-expanded="false" aria-controls="institutionSuggestionsPanel" aria-autocomplete="list">
             <div id="institutionSuggestionsPanel" class="suggestions" role="listbox" hidden></div>
           </div>
           <div class="authActions" style="margin-top:8px">

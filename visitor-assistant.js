@@ -1144,7 +1144,7 @@
 
   var STEP_PROMPTS = {
     pickup: 'Where should we pick you up? A street address with city and state works, or a place name \u2014 like \u201cthe Washington Monument\u201d or \u201cCostco in Germantown\u201d.',
-    facilityAsk: 'One quick thing: is the patient at a healthcare facility \u2014 a hospital, nursing home, rehab, assisted living, or dialysis center? Trips from a facility are priced at our institutional rate, which is lower.',
+    facilityAsk: 'One quick thing: is the patient at a healthcare facility \u2014 a hospital, nursing home, rehab, assisted living, or dialysis center, or at a government office like DORS or a health department? Trips from a facility or agency are priced at our institutional rate, which is lower.',
     facilityPick: 'Which facility? Tap one below, or just type the name \u2014 if it isn\u2019t listed, type it exactly and I\u2019ll use it as written.',
     dropoff: 'Got it. And where are you headed? The drop-off address, or a place name the same way.',
     service: 'What type of ride is it? Tap one below, or type it.',
@@ -1638,13 +1638,33 @@
     loadFacilityOptions();
   }
 
-  // Region-guided institution list: Google Places healthcare
-  // institutions near the pickup when one exists (its resolved place
-  // or a geocode of the entered address), otherwise biased to the
-  // home service region — the question is asked before the pickup
-  // now — nearest first.
+  // Region-guided institution list: Google Places healthcare and
+  // government institutions near the pickup when one exists (its
+  // resolved place or a geocode of the entered address), otherwise
+  // biased to the home service region — the question is asked before
+  // the pickup now — nearest first. Government results (DORS, health
+  // departments, VA facilities, social services) pass the government
+  // filter below; generic government buildings (post offices, DMVs,
+  // courthouses, police/fire stations) stay out unless the name
+  // matches the health / social-service / rehabilitation pattern.
   // Best-effort only — if Places is unavailable the free-fill name
   // the visitor types still counts exactly the same.
+  var GOV_PLACE_TYPES = ['local_government_office', 'government_office'];
+  var GOV_NAME_PATTERN = /department of|division of|\bagency\b|rehabilitation|vocational|social services|human services|public health|health department|veterans|\bVA\b/i;
+  var GOV_STRONG_PATTERN = /rehabilitation|vocational|social services|human services|public health|health department|department of health/i;
+  var GOV_EXCLUDED_TYPES = ['post_office', 'courthouse', 'police', 'fire_station'];
+  var GOV_EXCLUDED_NAME_PATTERN = /post office|postal|motor vehicle|\bDMV\b|\bMVA\b|courthouse|police|fire (station|department)/i;
+  function isGovInstitution(r) {
+    if (!r || !r.name) return false;
+    var types = Array.isArray(r.types) ? r.types : [];
+    var strong = GOV_STRONG_PATTERN.test(r.name);
+    if (types.some(function (t) { return GOV_EXCLUDED_TYPES.indexOf(t) >= 0; })) return strong;
+    if (GOV_EXCLUDED_NAME_PATTERN.test(r.name)) return strong;
+    if (types.some(function (t) { return GOV_PLACE_TYPES.indexOf(t) >= 0; })) return true;
+    if (types.indexOf('city_hall') >= 0) return GOV_NAME_PATTERN.test(r.name);
+    return GOV_NAME_PATTERN.test(r.name);
+  }
+
   function loadFacilityOptions() {
     loadMaps().then(function (maps) {
       if (!maps.places || !maps.places.PlacesService) return;
@@ -1669,14 +1689,17 @@
         };
         return Promise.all([
           search({ location: center, radius: 40000, type: 'hospital' }),
-          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' })
+          search({ location: center, radius: 40000, keyword: 'nursing home rehabilitation assisted living dialysis' }),
+          search({ location: center, radius: 40000, type: 'local_government_office' }),
+          search({ location: center, radius: 40000, keyword: 'government agency rehabilitation services social services health department veterans' })
         ]).then(function (both) {
           if (!flow || flow.step !== 'facilityPick') return;
           var cLat = typeof center.lat === 'function' ? center.lat() : center.lat;
           var cLng = typeof center.lng === 'function' ? center.lng() : center.lng;
           var seen = {};
           var options = [];
-          both[0].concat(both[1]).forEach(function (r) {
+          var merged = both[0].concat(both[1]).concat(both[2].concat(both[3]).filter(isGovInstitution));
+          merged.forEach(function (r) {
             if (!r || !r.name || !r.geometry || !r.geometry.location) return;
             var key = r.place_id || r.name.toLowerCase();
             if (seen[key]) return;
