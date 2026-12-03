@@ -284,6 +284,12 @@
     const source=String(booking.bookingSource||booking.booking_source||'').trim().toUpperCase();
     const payer=String(booking.payerType||booking.payer_type||'').trim().toUpperCase();
     if(booking.facilityId||booking.facility_id||source==='FACILITY'||payer==='FACILITY')return 'gov';
+    // A named patient institution (hospital, nursing home, rehab,
+    // assisted living, dialysis center…) set in the booking app or by
+    // Nex for a public booking also selects the competitive set: the
+    // patient is at a healthcare institution, so the institutional
+    // rate applies even though the booker is an individual.
+    if(String(booking.institutionName||booking.institution_name||'').trim())return 'gov';
     const institutionText=[booking.brokerCompanyName,booking.broker_company_name,booking.submitterEntity,booking.submitter_entity].filter(Boolean).join(' ');
     if(/\bdors\b|rehabilitation/i.test(institutionText))return 'gov';
     return 'standard';

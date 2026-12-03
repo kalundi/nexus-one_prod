@@ -86,6 +86,10 @@ function sanitizeInputs(raw) {
   };
   const returnMiles = cleanNumber(raw.returnMiles, 0.1, MAX_TRIP_MILES);
   if (returnMiles != null) inputs.returnMiles = returnMiles;
+  // Patient institution named in the estimate flow: kept so follow-up
+  // re-prices stay on the competitive (institutional) rate set.
+  const institutionName = cleanText(raw.institutionName, MAX_STATE_TEXT);
+  if (institutionName) inputs.institutionName = institutionName;
   for (const key of ['pickupState', 'dropoffState']) {
     const state = typeof raw[key] === 'string' ? raw[key].trim().toUpperCase() : '';
     if (/^[A-Z]{2}$/.test(state)) inputs[key] = state;

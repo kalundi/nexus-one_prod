@@ -788,6 +788,7 @@ test('place fallback: "Costco in Germantown" offers the Gaithersburg store as an
   w.open();
   w.send('How much does a ride cost?');
   w.send('100 Main Street, Clarksburg, MD'); // street address: raw path
+  w.send('No'); // facility question: patient at home — standard rates
   w.send('Costco in Germantown');
   await flush();
   assert.ok(w.placesCalls.includes('Costco in Germantown'), 'the drop-off went through Places');
@@ -822,6 +823,8 @@ test('place resolution: zero Places results still re-asks for an address or a mo
   assert.deepEqual(w.chipLabels(), ['Cancel estimate'], 'no place chips are offered when Places returns nothing');
   // Still on the pickup step: a street address is accepted next.
   w.send('100 Main Street, Clarksburg, MD');
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'the facility question follows the pickup');
+  w.send('No');
   assert.match(w.logText(), /And where are you headed\?/);
 });
 
@@ -942,6 +945,7 @@ async function completeFirstEstimate(w) {
   w.open();
   w.send('How much does a ride cost?');
   w.send(SMART_TRIP.pickup);
+  w.send('No'); // facility question: patient at home — standard rates, flow otherwise unchanged
   w.send(SMART_TRIP.dropoff);
   w.clickChip('Ambulatory');
   w.clickChip('One way');
@@ -1005,6 +1009,31 @@ test('smart Nex: an address change re-enters the flow with every other detail ke
   assert.equal(w.routeCalls(), 2, 'only the address change re-measures');
 });
 
+test('smart Nex: naming a facility prices the estimate at the institutional rate and carries into the booking link', async () => {
+  const w = loadSmartWidget();
+  w.open();
+  w.send('How much does a ride cost?');
+  w.send(SMART_TRIP.pickup);
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'the facility question follows the pickup');
+  w.send('Yes');
+  await flush(8);
+  w.send('Silver Spring Nursing Home'); // free-fill: counts the same as a listed facility
+  assert.match(w.logText(), /price this at our institutional rate/);
+  w.send(SMART_TRIP.dropoff);
+  w.clickChip('Ambulatory');
+  w.clickChip('One way');
+  w.send('January 6, 2027 at 10 AM');
+  await flush(24);
+  assert.equal(w.estimateCalls.length, 1, 'the wizard priced the trip once');
+  assert.equal(w.estimateCalls[0].institutionName, 'Silver Spring Nursing Home', 'the estimate request carries the institution');
+  const govTotal = await expectedTotal({ institutionName: 'Silver Spring Nursing Home' });
+  const stdTotal = await expectedTotal({});
+  assert.ok(govTotal < stdTotal, 'the institutional rate is lower than standard for the same trip');
+  assert.match(w.logText(), new RegExp('about \\$' + govTotal + '\\b'), 'the institutional total renders');
+  assert.ok(w.logHtml().includes('mynexusride.com/?institution=Silver%20Spring%20Nursing%20Home'),
+    'the booking link carries the institution into the booking app');
+});
+
 test('smart Nex: with no estimate yet, a follow-up-shaped message behaves as before', async () => {
   const w = loadSmartWidget();
   w.open();
@@ -1061,6 +1090,8 @@ test('the chat input label follows the estimate flow step', async () => {
   w.send('How much does a ride cost?');
   assert.equal(w.inputLabelText(), 'Pickup address or place name');
   w.send(SMART_TRIP.pickup);
+  assert.equal(w.inputLabelText(), 'Whether the patient is at a healthcare facility');
+  w.send('No');
   assert.equal(w.inputLabelText(), 'Drop-off address or place name');
   w.send(SMART_TRIP.dropoff);
   assert.equal(w.inputLabelText(), 'Ride type');
@@ -1529,7 +1560,10 @@ test('Nex panel: the panel stays open through the estimate flow, however long th
   assert.equal(w.panelOpen(), true, 'an in-progress estimate never closes on its own');
   w.send('100 Main Street, Clarksburg, MD');
   await flush(8);
-  assert.match(w.logText(), /where are you headed\?/, 'the flow is still alive after the pause');
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'the flow is still alive after the pause');
+  w.send('No');
+  await flush(8);
+  assert.match(w.logText(), /where are you headed\?/, 'the flow advances to drop-off after the facility question');
   w.advance(60000);
   assert.equal(w.panelOpen(), true, 'later flow steps never close on their own either');
 });
@@ -1554,6 +1588,9 @@ test('Nex panel: conversation and in-progress estimate flow persist through X an
   w.tab.click();
   assert.match(w.logText(), /Where should we pick you up\?/, 'the pickup step is still there after reopening');
   w.send('100 Main Street, Clarksburg, MD');
+  await flush(8);
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'the preserved flow asks the facility question after reopening');
+  w.send('No');
   await flush(8);
   assert.match(w.logText(), /where are you headed\?/, 'the preserved flow advances to drop-off after reopening');
 

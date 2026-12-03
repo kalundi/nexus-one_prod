@@ -3628,7 +3628,7 @@ async function handler(event){
   }
   if(p[0]==='settings'&&p[1]==='public'&&method==='GET'){
    const settings=await readPlatformSettings();
-   return json(200,{pricing:settings.pricing,fareRules:settings.fareRules,activeServices:settings.activeServices,organization:settings.organization});
+   return json(200,{pricing:settings.pricing,fareRules:settings.fareRules,pricingGov:settings.pricingGov,fareRulesGov:settings.fareRulesGov,activeServices:settings.activeServices,organization:settings.organization});
   }
   if(p[0]==='admin'&&p[1]==='document-grants'&&method==='POST'){
    const me=await requireUser(bearer(event),['ADMIN']);
@@ -3849,6 +3849,11 @@ async function handler(event){
   bookingSource=normalizeBookingSource(bookingSource);
   if(isMockTrip)bookingSource='MOCK';
   const bookingFacility=await resolveBookingFacility(query,bookingActor,b.facilityId);
+  // Patient institution named by a public booker (booking app / Nex):
+  // the patient is at a hospital, nursing home, rehab or other
+  // healthcare institution, so the booking prices on the competitive
+  // (institutional) rate set and the name is kept on the trip record.
+  const institutionName=clean(b.institutionName).slice(0,200);
   const paymentPolicy=isMockTrip?{payerType:'SELF_PAY',requiresDeposit:false,requiresApproval:false,coverageStatus:'MOCK',coverageMessage:'MOCK TRIP — pricing test only'}:bookingPaymentPolicy({authenticated:Boolean(bookingActor),bookingSource,payerType:b.payerType,service:b.service,facilityAssociated:Boolean(bookingFacility)});
   const initialStatus=isMockTrip?'MOCK':paymentPolicy.requiresDeposit?'PENDING_PAYMENT':paymentPolicy.requiresApproval?'PENDING_APPROVAL':'SUBMITTED';
 
@@ -3872,6 +3877,7 @@ async function handler(event){
    `Schedule basis: ${scheduleBasis}`,
   flightInfo?`Airport flight: ${flightInfo.flightNumber||'unspecified'} ${flightInfo.movement.toLowerCase()} at ${flightInfo.airport.name||flightInfo.airport.code||flightInfo.airportName||'selected airport'}${flightInfo.terminal?`, terminal ${flightInfo.terminal}`:''}${flightInfo.gate?`, gate ${flightInfo.gate}`:''} (${flightInfo.terminalSource})`:'',
    paymentPolicy.payerType==='INSURANCE'&&clean(b.insuranceCarrier)?`Insurance carrier: ${clean(b.insuranceCarrier)}`:'',
+   institutionName?`Patient institution: ${institutionName} (competitive institutional rate applied)`:'',
    tripType==='ROUND_TRIP'?`Round trip return: ${returnTripDate} ${returnTripTime}`:'',
    tripType==='RECURRING'?`Recurring schedule: ${recurrenceDays.join(', ')} through ${recurrenceEndDate}`:'',
    clean(b.paymentWindowLabel)?clean(b.paymentWindowLabel):''
@@ -3881,7 +3887,7 @@ async function handler(event){
 
    const ref=(isMockTrip?'MOCK-':'')+reference();
    if(!b.fareInputs)return json(400,{error:'Current fare inputs are required. Refresh the booking estimate before submitting.'});
-   const bookingRateSet=NexusFare.resolveRateSet({rateSet:b.rateSet,bookingSource,facilityId:bookingFacility?.facility_code||b.facilityId,payerType:paymentPolicy.payerType,brokerCompanyName:b.brokerCompanyName,submitterEntity:b.submitterEntity});
+   const bookingRateSet=NexusFare.resolveRateSet({rateSet:b.rateSet,bookingSource,facilityId:bookingFacility?.facility_code||b.facilityId,payerType:paymentPolicy.payerType,brokerCompanyName:b.brokerCompanyName,submitterEntity:b.submitterEntity,institutionName});
    let submittedFare;
    {
     const fareSettings=await readPlatformSettings();
@@ -3896,7 +3902,7 @@ async function handler(event){
    let fare=submittedFare,promotionLabel=null,promotionDiscount=0,r;
   const insertSql=`INSERT INTO bookings(reference,name,phone,email,service,pickup,destination,trip_date,trip_time,status,notes,pickup_lat,pickup_lng,destination_lat,destination_lng,distance_miles,estimated_duration,estimated_fare,booking_source,submitter_entity,broker_company_name,broker_accepted_rate,facility_id,payer_type,requires_deposit,deposit_amount,balance_due,coverage_status,coverage_message,trip_type,return_trip_date,return_trip_time,recurrence_days,recurrence_end_date,promotion_code,fare_before_promotion,promotion_discount,caretaker_owner_id,caretaker_patient_id,caretaker_subject_id,created_at,updated_at,flight_info,alternate_phone,alternate_email,rate_set)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33::jsonb,$34,$35,$36,$37,$38,$39,$40,now(),now(),$41::jsonb,$42,$43,$44) RETURNING *`;
-  const insertParams=()=>[ref,clean(b.name),clean(b.phone),clean(b.email)||null,clean(b.service),clean(b.pickup),clean(b.destination),b.date,pickupTimeEstimate||b.time,initialStatus,composedNotes||null,b.pickupLat||null,b.pickupLng||null,b.destinationLat||null,b.destinationLng||null,b.distanceMiles||null,clean(b.estimatedDuration)||null,fare,bookingSource,clean(b.requestedByUser||bookingActor?.email||'')||null,bookingSource==='BROKER'?clean(b.brokerCompanyName||'')||null:null,bookingSource==='BROKER'&&b.brokerAcceptedRate!=null?Number(b.brokerAcceptedRate):null,bookingFacility?.facility_code||null,paymentPolicy.payerType,paymentPolicy.requiresDeposit,paymentPolicy.requiresDeposit?fare*.25:0,paymentPolicy.requiresDeposit?fare*.75:fare,paymentPolicy.coverageStatus,paymentPolicy.coverageMessage||null,tripType,returnTripDate,returnTripTime,JSON.stringify(recurrenceDays),recurrenceEndDate,promotionLabel,codeHash?submittedFare:null,promotionDiscount,caretakerSubject?.ownerId||null,caretakerSubject?.profileId||null,caretakerSubject?.subjectId||null,flightInfo?JSON.stringify(flightInfo):null,contacts.alternatePhone,contacts.alternateEmail,(b.rateSet==='gov'||b.rateSet==='standard')?b.rateSet:null];
+  const insertParams=()=>[ref,clean(b.name),clean(b.phone),clean(b.email)||null,clean(b.service),clean(b.pickup),clean(b.destination),b.date,pickupTimeEstimate||b.time,initialStatus,composedNotes||null,b.pickupLat||null,b.pickupLng||null,b.destinationLat||null,b.destinationLng||null,b.distanceMiles||null,clean(b.estimatedDuration)||null,fare,bookingSource,clean(b.requestedByUser||bookingActor?.email||'')||null,bookingSource==='BROKER'?clean(b.brokerCompanyName||'')||null:null,bookingSource==='BROKER'&&b.brokerAcceptedRate!=null?Number(b.brokerAcceptedRate):null,bookingFacility?.facility_code||null,paymentPolicy.payerType,paymentPolicy.requiresDeposit,paymentPolicy.requiresDeposit?fare*.25:0,paymentPolicy.requiresDeposit?fare*.75:fare,paymentPolicy.coverageStatus,paymentPolicy.coverageMessage||null,tripType,returnTripDate,returnTripTime,JSON.stringify(recurrenceDays),recurrenceEndDate,promotionLabel,codeHash?submittedFare:null,promotionDiscount,caretakerSubject?.ownerId||null,caretakerSubject?.profileId||null,caretakerSubject?.subjectId||null,flightInfo?JSON.stringify(flightInfo):null,contacts.alternatePhone,contacts.alternateEmail,(b.rateSet==='gov'||b.rateSet==='standard')?b.rateSet:(bookingRateSet==='gov'&&institutionName?'gov':null)];
    if(codeHash){
     const client=await getPool().connect();
     try{
