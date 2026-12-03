@@ -485,14 +485,14 @@ const DEFAULT_PRICING={
 const DEFAULT_PRICING_GOV={
  wheelchair:{label:'Wheelchair Transportation',base:75,includedMiles:5,perMile:3.25,waitPer15:12.5},
  ambulatory:{label:'Ambulatory Transportation',base:55,includedMiles:5,perMile:3,waitPer15:12.5},
- facility_transfer:{label:'Facility-to-Facility Transfer (Routine IFT)',base:165,includedMiles:8,perMile:5.25,waitPer15:30},
- facility_transfer_critical:{label:'Facility-to-Facility Transfer (High-Acuity IFT)',base:340,includedMiles:8,perMile:8.75,waitPer15:45},
- broda:{label:'Broda Chair Transportation',base:165,includedMiles:8,perMile:5.5,waitPer15:25},
- stretcher:{label:'Stretcher Transportation',base:230,includedMiles:5,perMile:4,waitPer15:18.75},
+ facility_transfer:{label:'Facility-to-Facility Transfer (Routine IFT)',base:165,includedMiles:8,perMile:5.25,waitPer15:35},
+ facility_transfer_critical:{label:'Facility-to-Facility Transfer (High-Acuity IFT)',base:340,includedMiles:8,perMile:8.75,waitPer15:50},
+ broda:{label:'Broda Chair Transportation',base:165,includedMiles:8,perMile:5.5,waitPer15:18},
+ stretcher:{label:'Stretcher Transportation',base:345,includedMiles:5,perMile:4,waitPer15:18.75},
  bariatric:{label:'Bariatric Transportation',base:350,includedMiles:5,perMile:4,waitPer15:18.75},
- bls:{label:'BLS Ambulance',base:1125,includedMiles:0,perMile:18.5,waitPer15:50},
- als1:{label:'ALS I Ambulance',base:1395,includedMiles:0,perMile:21.5,waitPer15:62.5},
- als2:{label:'ALS II Ambulance',base:1450,includedMiles:0,perMile:24.5,waitPer15:75}
+ bls:{label:'BLS Ambulance',base:1125,includedMiles:0,perMile:18.5,waitPer15:35},
+ als1:{label:'ALS I Ambulance',base:1395,includedMiles:0,perMile:21.5,waitPer15:40},
+ als2:{label:'ALS II Ambulance',base:1450,includedMiles:0,perMile:24.5,waitPer15:45}
 };
 
 const DEFAULT_SERVICE_POLICIES={
