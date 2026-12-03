@@ -165,6 +165,13 @@ function buildTwiml({digits,step,dialCallStatus,base,lang,from}={}){
  BASE=String(base||'').replace(/\/$/,'');
  LANG=normLang(lang);
  if(step==='lang'){
+  // Owner fast path (symmetric with the Nexus line): 9 pressed during the
+  // first (language) Gather used to be swallowed here -- langFromDigits
+  // maps every non-2/3 digit to English -- so owners had to wait out the
+  // language prompts and the full main menu before the menu handler ever
+  // saw the 9. Owners pressing 9 now jump straight to the outbound prompt.
+  // Non-owners pressing 9 keep the exact previous behavior (English menu).
+  if(digits==='9'&&isOwner(from))return outboundPromptTwiml(false);
   LANG=langFromDigits(digits);
   return mainMenu();
  }
