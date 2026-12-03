@@ -235,6 +235,7 @@
     .suggestionButton{display:block;width:100%;padding:11px 12px;border:0;border-bottom:1px solid #edf2f7;background:#fff;color:#0f172a;text-align:left;font:500 14px/1.35 'Nunito Sans',sans-serif;cursor:pointer}
     .suggestionButton:last-child{border-bottom:0;border-radius:0 0 12px 12px}
     .suggestionButton:hover,.suggestionButton:focus-visible{background:#eaf5fb;outline:none}
+    .suggestionButton.active{background:#eaf5fb}
     .multiStopsRow{
       display:grid;
       grid-template-columns:minmax(0,1fr) auto;
@@ -1060,8 +1061,9 @@ Destination: -</p>
             <option value="">No — the patient is not at a facility</option>
             <option value="__custom__">Yes — my facility is not listed (type its name)</option>
           </select>
-          <div id="institutionCustomRow" hidden style="margin-top:8px">
-            <input id="institutionCustom" name="institutionCustom" type="text" autocomplete="off" placeholder="Facility, hospital or nursing home name">
+          <div id="institutionCustomRow" hidden style="margin-top:8px;position:relative">
+            <input id="institutionCustom" name="institutionCustom" type="text" autocomplete="off" placeholder="Facility, hospital or nursing home name" role="combobox" aria-expanded="false" aria-controls="institutionSuggestionsPanel" aria-autocomplete="list">
+            <div id="institutionSuggestionsPanel" class="suggestions" role="listbox" hidden></div>
           </div>
           <div class="authActions" style="margin-top:8px">
             <button type="button" class="secondary" id="institutionFindBtn">Find facilities near the pickup</button>

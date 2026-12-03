@@ -2308,12 +2308,7 @@
       await loadMaps();
       const maps = window.google?.maps;
       if(!maps?.places?.PlacesService || !maps?.Geocoder) throw new Error('places-unavailable');
-      const center = await new Promise((resolve, reject) => {
-        new maps.Geocoder().geocode({ address: pickup }, (results, st) => {
-          if(st === 'OK' && results?.[0]?.geometry?.location) resolve(results[0].geometry.location);
-          else reject(new Error('geocode'));
-        });
-      });
+      const center = await geocodeAddressCenter(pickup);
       const places = new maps.places.PlacesService(document.createElement('div'));
       const search = (request) => new Promise((resolve) => {
         places.nearbySearch(request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
@@ -2343,6 +2338,203 @@
       if(status) status.textContent = 'Nearby facility search is unavailable right now — choose "not listed" and type the facility name; the institutional rate will still apply.';
     }
   }
+  // ---- Institution name type-ahead (autocomplete) ----
+  // As the user types the facility name, suggest matching healthcare
+  // institutions near the pickup region from Google Places. Picking a
+  // suggestion fills the name and applies the institution exactly like
+  // a typed (free-fill) name does — the competitive rate follows from
+  // getInstitutionName() either way.
+  const institutionCenterCache = new Map();
+  async function geocodeAddressCenter(address){
+    const key = String(address || '').trim().toLowerCase();
+    if(!key) return null;
+    if(institutionCenterCache.has(key)) return institutionCenterCache.get(key);
+    await loadMaps();
+    const maps = window.google?.maps;
+    if(!maps?.Geocoder) throw new Error('places-unavailable');
+    const center = await new Promise((resolve, reject) => {
+      new maps.Geocoder().geocode({ address }, (results, st) => {
+        if(st === 'OK' && results?.[0]?.geometry?.location) resolve(results[0].geometry.location);
+        else reject(new Error('geocode'));
+      });
+    });
+    institutionCenterCache.set(key, center);
+    return center;
+  }
+  const INSTITUTION_PLACE_TYPES = ['hospital', 'health', 'nursing_home', 'doctor'];
+  const INSTITUTION_NAME_PATTERN = /hospital|medical|nursing|rehab|health|clinic|dialysis|hospice|assisted living|senior living|memory care|skilled nursing|care cent(er|re)/i;
+  function filterInstitutionSuggestions(results, query, center){
+    const q = String(query || '').trim().toLowerCase();
+    const seen = new Map();
+    (Array.isArray(results) ? results : []).forEach((r) => {
+      if(!r?.name) return;
+      const types = Array.isArray(r.types) ? r.types : [];
+      const typeOk = types.some((t) => INSTITUTION_PLACE_TYPES.includes(t));
+      if(!typeOk && !INSTITUTION_NAME_PATTERN.test(r.name)) return;
+      const key = r.place_id || r.name.toLowerCase();
+      if(seen.has(key)) return;
+      let distance = Number.POSITIVE_INFINITY;
+      if(center && r.geometry?.location){
+        distance = Math.hypot(r.geometry.location.lat() - center.lat(), r.geometry.location.lng() - center.lng());
+      }
+      seen.set(key, {
+        name: r.name,
+        address: r.vicinity || r.formatted_address || '',
+        distance,
+        startsWith: q && r.name.toLowerCase().startsWith(q) ? 0 : 1
+      });
+    });
+    return [...seen.values()]
+      .sort((a, b) => (a.startsWith - b.startsWith) || (a.distance - b.distance))
+      .slice(0, 8)
+      .map(({ name, address }) => ({ name, address }));
+  }
+  const institutionSuggestCache = new Map();
+  async function searchInstitutionSuggestions(query){
+    const q = String(query || '').trim();
+    if(q.length < 3) return [];
+    const pickup = String($('pickup')?.value || '').trim();
+    const cacheKey = `${pickup.toLowerCase()}|${q.toLowerCase()}`;
+    if(institutionSuggestCache.has(cacheKey)) return institutionSuggestCache.get(cacheKey);
+    await loadMaps();
+    const maps = window.google?.maps;
+    if(!maps?.places?.PlacesService) throw new Error('places-unavailable');
+    let center = null;
+    if(pickup){
+      try{ center = await geocodeAddressCenter(pickup); }catch{ center = null; }
+    }
+    const places = new maps.places.PlacesService(document.createElement('div'));
+    const runSearch = (method, request) => new Promise((resolve) => {
+      places[method](request, (results, st) => resolve(st === maps.places.PlacesServiceStatus.OK && Array.isArray(results) ? results : []));
+    });
+    let raw = [];
+    if(center){
+      const [byText, byNearby] = await Promise.all([
+        runSearch('textSearch', { query: q, location: center, radius: 40000 }),
+        runSearch('nearbySearch', { location: center, radius: 40000, keyword: q })
+      ]);
+      raw = [...byText, ...byNearby];
+    }else{
+      // No pickup to anchor on yet — bias the text search to the service region.
+      raw = await runSearch('textSearch', { query: `${q} healthcare Maryland` });
+    }
+    const options = filterInstitutionSuggestions(raw, q, center);
+    institutionSuggestCache.set(cacheKey, options);
+    return options;
+  }
+  let institutionSuggestItems = [];
+  let institutionSuggestActive = -1;
+  let institutionSuggestSeq = 0;
+  function closeInstitutionSuggestions(){
+    const panel = $('institutionSuggestionsPanel');
+    if(panel){ panel.hidden = true; panel.innerHTML = ''; }
+    institutionSuggestItems = [];
+    institutionSuggestActive = -1;
+    $('institutionCustom')?.setAttribute('aria-expanded', 'false');
+  }
+  function setInstitutionSuggestActive(index){
+    const panel = $('institutionSuggestionsPanel');
+    if(!panel) return;
+    institutionSuggestActive = index;
+    panel.querySelectorAll('.suggestionButton').forEach((btn, i) => {
+      const on = i === index;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      if(on) btn.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function selectInstitutionSuggestion(item){
+    const input = $('institutionCustom');
+    if(input) input.value = item.name;
+    closeInstitutionSuggestions();
+    syncInstitutionUi();
+    input?.focus();
+  }
+  function renderInstitutionSuggestions(items){
+    const panel = $('institutionSuggestionsPanel');
+    const input = $('institutionCustom');
+    if(!panel || !input) return;
+    institutionSuggestItems = items;
+    institutionSuggestActive = -1;
+    panel.innerHTML = '';
+    if(!items.length){
+      panel.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    items.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'suggestionButton';
+      btn.setAttribute('role', 'option');
+      btn.id = `institutionSuggestion-${idx}`;
+      btn.setAttribute('aria-selected', 'false');
+      const name = document.createElement('span');
+      name.textContent = item.name;
+      name.style.fontWeight = '700';
+      btn.appendChild(name);
+      if(item.address){
+        const addr = document.createElement('span');
+        addr.textContent = ` — ${item.address}`;
+        addr.style.color = '#5b7183';
+        btn.appendChild(addr);
+      }
+      btn.addEventListener('mousedown', (event) => event.preventDefault());
+      btn.addEventListener('click', () => selectInstitutionSuggestion(item));
+      panel.appendChild(btn);
+    });
+    panel.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  }
+  const updateInstitutionAutocomplete = debounce(async () => {
+    const input = $('institutionCustom');
+    if(!input) return;
+    const q = String(input.value || '').trim();
+    if(q.length < 3){ closeInstitutionSuggestions(); return; }
+    const seq = ++institutionSuggestSeq;
+    try{
+      const items = await searchInstitutionSuggestions(q);
+      if(seq !== institutionSuggestSeq) return;
+      if(String(input.value || '').trim() !== q) return;
+      renderInstitutionSuggestions(items);
+    }catch{
+      // Places unavailable — stay silent and leave free-fill untouched.
+      if(seq === institutionSuggestSeq) closeInstitutionSuggestions();
+    }
+  }, 280);
+  function bindInstitutionAutocomplete(){
+    const input = $('institutionCustom');
+    if(!input) return;
+    input.addEventListener('input', updateInstitutionAutocomplete);
+    input.addEventListener('keydown', (event) => {
+      const panel = $('institutionSuggestionsPanel');
+      const open = Boolean(panel && !panel.hidden && institutionSuggestItems.length);
+      if(event.key === 'Escape'){
+        if(open) closeInstitutionSuggestions();
+        return;
+      }
+      if(!open) return;
+      if(event.key === 'ArrowDown'){
+        event.preventDefault();
+        setInstitutionSuggestActive((institutionSuggestActive + 1) % institutionSuggestItems.length);
+      }else if(event.key === 'ArrowUp'){
+        event.preventDefault();
+        setInstitutionSuggestActive((institutionSuggestActive - 1 + institutionSuggestItems.length) % institutionSuggestItems.length);
+      }else if(event.key === 'Enter'){
+        if(institutionSuggestActive >= 0){
+          event.preventDefault();
+          selectInstitutionSuggestion(institutionSuggestItems[institutionSuggestActive]);
+        }else{
+          closeInstitutionSuggestions();
+        }
+      }
+    });
+    input.addEventListener('blur', () => { window.setTimeout(closeInstitutionSuggestions, 150); });
+    document.addEventListener('mousedown', (event) => {
+      const row = $('institutionCustomRow');
+      if(row && !row.contains(event.target)) closeInstitutionSuggestions();
+    });
+  }
   function applyInstitutionFromUrl(){
     try{
       const raw = String(new URLSearchParams(location.search).get('institution') || '').trim().slice(0, 200);
@@ -2360,8 +2552,9 @@
   function initInstitutionField(){
     const select = $('institutionSelect');
     if(!select) return;
-    select.addEventListener('change', () => syncInstitutionUi());
+    select.addEventListener('change', () => { closeInstitutionSuggestions(); syncInstitutionUi(); });
     $('institutionCustom')?.addEventListener('input', debounce(() => syncInstitutionUi(), 250));
+    bindInstitutionAutocomplete();
     $('institutionFindBtn')?.addEventListener('click', () => { void loadNearbyInstitutions(true); });
     $('pickup')?.addEventListener('change', () => { if(String($('pickup')?.value || '').trim()) void loadNearbyInstitutions(); });
     applyInstitutionFromUrl();
