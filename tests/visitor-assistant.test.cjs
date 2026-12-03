@@ -760,6 +760,7 @@ function loadWidget(placesHandler) {
     estimateCalls,
     open() { tab.click(); },
     send(text) { input.value = text; form.dispatch('submit'); },
+    type(text) { input.value = text; input.dispatch('input', {}); },
     logText() { return log.children.map((c) => stripTags(c.innerHTML)).join('\n'); },
     chipLabels() { return chips.children.map((c) => c.textContent); },
     clickChip(label) {
@@ -1069,6 +1070,139 @@ test('smart Nex: picking a listed facility makes it the pickup', async () => {
   assert.equal(w.estimateCalls[0].pickup, 'Silver Spring Nursing Home, 100 Nursing Way, Silver Spring, MD',
     'the estimate is measured from the facility');
   assert.equal(w.estimateCalls[0].institutionName, 'Silver Spring Nursing Home', 'the estimate request carries the institution');
+});
+
+test('facility type-ahead: typing a name surfaces filtered institution suggestions, and picking one sets it as the pickup', async () => {
+  const listed = {
+    name: 'Silver Spring Nursing Home',
+    vicinity: '100 Nursing Way, Silver Spring, MD',
+    place_id: 'facility-1',
+    types: ['nursing_home'],
+    geometry: { location: { lat: () => 39.05, lng: () => -77.05 } },
+  };
+  const suburban = {
+    name: 'Suburban Hospital',
+    formatted_address: '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
+    place_id: 'suburban-1',
+    types: ['hospital'],
+    geometry: { location: { lat: () => 39.0, lng: () => -77.1 } },
+  };
+  const hardware = {
+    name: 'Suburban Hardware',
+    place_id: 'hardware-1',
+    types: ['hardware_store', 'store'],
+    geometry: { location: { lat: () => 39.01, lng: () => -77.11 } },
+  };
+  const postOffice = {
+    name: 'Suburban Post Office',
+    place_id: 'postoffice-1',
+    types: ['post_office'],
+    geometry: { location: { lat: () => 39.02, lng: () => -77.12 } },
+  };
+  const w = loadWidget((query, cb) => {
+    const q = String(query);
+    if (/^sub/i.test(q)) cb([suburban, hardware, postOffice, listed], 'OK');
+    else if (/nursing|hospital/i.test(q)) cb([listed], 'OK');
+    else cb([], 'ZERO_RESULTS');
+  });
+  w.open();
+  w.send('How much does a ride cost?');
+  w.clickChip('Yes \u2014 at a facility');
+  await flush(12);
+  assert.ok(w.chipLabels().includes('Silver Spring Nursing Home'), 'the region-guided facility is offered first');
+  // Typing 3+ characters pre-completes from Places.
+  w.type('Sub');
+  await new Promise((r) => setTimeout(r, 400)); // debounce + search
+  await flush(12);
+  assert.ok(w.placesCalls.includes('Sub'), 'the typed text went to Places as a text search');
+  const labels = w.chipLabels();
+  assert.ok(labels.includes('Suburban Hospital'), 'the matching hospital is suggested');
+  assert.ok(!labels.includes('Suburban Hardware'), 'a non-institution result is filtered out');
+  assert.ok(!labels.includes('Suburban Post Office'), 'a post office is filtered out');
+  assert.ok(!labels.includes('Silver Spring Nursing Home'),
+    'a facility already shown as a region-guided option is not duplicated in the suggestions');
+  // Deleting back below 3 characters restores the region-guided row.
+  w.type('Su');
+  await flush(8);
+  assert.ok(w.chipLabels().includes('Silver Spring Nursing Home'), 'clearing the typing restores the region-guided chips');
+  // Type again and pick the suggestion: exactly the listed-pick path.
+  w.type('Sub');
+  await new Promise((r) => setTimeout(r, 400));
+  await flush(12);
+  w.clickChip('Suburban Hospital');
+  assert.match(w.logText(), /I\u2019ll use Suburban Hospital as the pickup/, 'the picked suggestion becomes the pickup');
+  assert.match(w.logText(), /price this at our institutional rate/);
+  w.send('200 Hospital Road, Annapolis, MD');
+  w.clickChip('Ambulatory');
+  w.clickChip('One way');
+  w.send('tomorrow at 10 AM');
+  await flush(24);
+  assert.equal(w.estimateCalls.length, 1, 'the estimate endpoint is called once');
+  assert.equal(w.estimateCalls[0].pickup, '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
+    'the estimate is measured from the suggestion\u2019s resolved address');
+  assert.equal(w.estimateCalls[0].institutionName, 'Suburban Hospital', 'the estimate request carries the institution');
+});
+
+test('facility type-ahead: a picked suggestion with no resolvable address asks for the address, then proceeds', async () => {
+  const noAddress = {
+    name: 'Suburban Rehab Center',
+    place_id: 'rehab-1',
+    types: ['health'],
+    geometry: { location: { lat: () => 39.0, lng: () => -77.1 } },
+  };
+  const w = loadWidget((query, cb) => {
+    if (/^sub/i.test(String(query))) cb([noAddress], 'OK');
+    else cb([], 'ZERO_RESULTS');
+  });
+  w.open();
+  w.send('How much does a ride cost?');
+  w.clickChip('Yes \u2014 at a facility');
+  await flush(12);
+  w.type('Sub');
+  await new Promise((r) => setTimeout(r, 400));
+  await flush(12);
+  assert.ok(w.chipLabels().includes('Suburban Rehab Center'), 'the address-less match is still suggested by name');
+  w.clickChip('Suburban Rehab Center');
+  assert.match(w.logText(), /don\u2019t have an address for Suburban Rehab Center yet/, 'Nex asks for the address instead of proceeding without one');
+  assert.match(w.logText(), /price this at our institutional rate/, 'institutional pricing still applies');
+  // The typed address answer is accepted as the pickup; the flow continues.
+  w.send('8600 Old Georgetown Rd, Bethesda, MD');
+  w.send('200 Hospital Road, Annapolis, MD');
+  w.clickChip('Ambulatory');
+  w.clickChip('One way');
+  w.send('tomorrow at 10 AM');
+  await flush(24);
+  assert.equal(w.estimateCalls.length, 1, 'the estimate endpoint is called once');
+  assert.equal(w.estimateCalls[0].pickup, '8600 Old Georgetown Rd, Bethesda, MD', 'the typed address became the pickup');
+  assert.equal(w.estimateCalls[0].institutionName, 'Suburban Rehab Center', 'the estimate request carries the institution');
+});
+
+test('facility type-ahead: a typed name that matches no suggestion still free-fills exactly as written', async () => {
+  const suburban = {
+    name: 'Suburban Hospital',
+    formatted_address: '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
+    place_id: 'suburban-1',
+    types: ['hospital'],
+    geometry: { location: { lat: () => 39.0, lng: () => -77.1 } },
+  };
+  const w = loadWidget((query, cb) => {
+    if (/^sub/i.test(String(query))) cb([suburban], 'OK');
+    else cb([], 'ZERO_RESULTS');
+  });
+  w.open();
+  w.send('How much does a ride cost?');
+  w.clickChip('Yes \u2014 at a facility');
+  await flush(12);
+  w.type('Sub');
+  await new Promise((r) => setTimeout(r, 400));
+  await flush(12);
+  assert.ok(w.chipLabels().includes('Suburban Hospital'), 'suggestions are showing');
+  // Autocomplete is an aid, never a gate: sending a different name
+  // takes it verbatim through the free-fill path.
+  w.send('Nonexistent Care Home');
+  assert.match(w.logText(), /Got it \u2014 Nonexistent Care Home/, 'the typed name is accepted as written');
+  assert.match(w.logText(), /price this at our institutional rate/, 'the free-filled name prices at the institutional rate');
+  assert.match(w.logText(), /don\u2019t have an address for Nonexistent Care Home yet/, 'and its address is asked for next');
 });
 
 test('smart Nex: with no estimate yet, a follow-up-shaped message behaves as before', async () => {
