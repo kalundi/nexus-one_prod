@@ -28,6 +28,18 @@ body{
   text-rendering:optimizeLegibility;
 }
 
+/* Legacy i18n dictionary selector: permanently hidden on the app pages,
+   matching the main site's treatment in language-switcher.css (which the
+   apps do not load). The booking/driver/patient apps have no global header
+   to host the control, so i18n.js appends it to <body>, where it rendered
+   as a stray full-width bar at the page bottom under the Nex launcher.
+   The element stays in the DOM — i18n.js still finds and syncs it — it
+   simply can never be seen or tapped. */
+select[data-nexus-language],
+.nexusLanguageControl {
+  display: none !important;
+}
+
 .brandLink,
 .driverBrand{
   color:inherit;
