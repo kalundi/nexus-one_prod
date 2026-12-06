@@ -1605,11 +1605,16 @@ body.nexusStaff .mapServiceStrip span{padding:12px 8px}
 
 /* Build 060: workspace-length navs move into the shared toggle panel above
    the mobile breakpoint so the one-row header keeps the home dimensions.
-   normalizeNav marks navs with more than five top-row items .nexusOverflowNav. */
+   normalizeNav marks navs with more than five top-row items .nexusOverflowNav.
+   The open panel is a compact dropdown anchored to .globalNav: .globalNav must
+   carry position:relative at this width, otherwise the panel's left/right/width
+   resolve against the sticky full-width header and it renders as a
+   full-viewport slab (the <=950px rules already set .globalNav relative). */
 @media(min-width:951px){
+ header .globalNav:has(> .nexusOverflowNav){position:relative}
  header .globalLinks.nexusOverflowNav{display:none!important}
- header .globalLinks.nexusOverflowNav.open{display:flex!important;flex-direction:column;align-items:stretch;position:absolute;top:100%;left:0;right:0;width:100%;margin:0!important;padding:10px 24px;background:#fff;border-bottom:1px solid var(--line);box-shadow:0 18px 40px rgba(7,31,55,.18);z-index:95}
- header .globalLinks.nexusOverflowNav.open>a{padding:10px 4px}
+ header .globalLinks.nexusOverflowNav.open{display:flex!important;flex-direction:column;align-items:stretch;position:absolute;top:calc(100% + 8px);left:auto;right:0;width:min(340px,calc(100vw - 32px));max-height:calc(100dvh - 120px);overflow-y:auto;margin:0!important;padding:10px;gap:2px;background:#fff;border:1px solid #d8e4ec;border-radius:16px;box-shadow:0 18px 42px rgba(7,31,55,.14);z-index:95}
+ header .globalLinks.nexusOverflowNav.open>a{padding:10px 12px;border-radius:9px}
  header .globalLinks.nexusOverflowNav .nexusHomeGroup{width:100%}
  header .globalLinks.nexusOverflowNav .nexusHomeMenu{position:static;width:100%;box-shadow:none;margin-top:5px}
  header .globalNav:has(> .nexusOverflowNav) .mobileNavToggle{display:inline-flex!important;margin-left:auto;min-height:44px;border:1px solid var(--line);border-radius:10px;background:#fff;padding:0 14px;font-weight:800}
