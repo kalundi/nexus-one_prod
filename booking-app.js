@@ -691,6 +691,14 @@
     if(farePromotionSavingsRow) farePromotionSavingsRow.hidden = true;
     if(promotionMessage) promotionMessage.textContent = promotionCode?.value ? 'Reapply the coupon after ride details or pricing change.' : '';
     const discountView = pricingWithMembership(breakdown.total);
+    // Holiday promotion (20%, through Dec 31, 2026): stacks LAST,
+    // on top of the member/schedule savings above. The fare engine
+    // decides eligibility (breakdown.promoPct — standard rate set
+    // only, never the institutional/gov set, website trips only,
+    // date-gated in nexus-fare.js), so this display can never
+    // disagree with the engine or with Nex's estimate.
+    const promoPct = Number(breakdown.promoPct || 0);
+    const promoView = promoPct > 0 ? NexusFare.applySavings(discountView.total, promoPct) : { memberSavings: 0, total: discountView.total };
     updateTripScheduleSavingsMessage(discountView.signedIn);
     estimateState = {
       miles: Math.max(0, Number(miles || 0)),
@@ -702,7 +710,9 @@
       preDiscountFare: discountView.fullFare,
       memberSavings: discountView.memberSavings,
       discountPct: discountView.discountPct,
-      fare: discountView.total,
+      promoPct,
+      promoSavings: promoView.memberSavings,
+      fare: promoView.total,
       passengerLegs:breakdown.passengerLegs,
       deadheadCharge:Number(breakdown.deadheadCharge || 0), shortNoticeCharge:Number(breakdown.shortNoticeCharge || 0), deadheadSegments:breakdown.deadheadSegments || []
       ,routeFareInputs:measuredRouteInputs,timingPlan:breakdown.timingPlan,fareInputs:breakdown.inputs
@@ -767,10 +777,14 @@
     if(estMemberSavingsRow) estMemberSavingsRow.hidden = discountView.discountPct <= 0;
     if(estSavingsLabel) estSavingsLabel.textContent = `${discountView.signedIn?'Member':'Schedule'} Savings (${discountView.discountPct}%)`;
     if(estMemberSavings) estMemberSavings.textContent = discountView.discountPct > 0 ? `-$${discountView.memberSavings.toFixed(2)}` : '-';
-    estFare.textContent = `$${discountView.total.toFixed(2)}`;
+    if($('estHolidayPromoRow')) $('estHolidayPromoRow').hidden = promoPct <= 0;
+    if($('estHolidayPromo')) $('estHolidayPromo').textContent = promoPct > 0 ? `-$${promoView.memberSavings.toFixed(2)}` : '-';
+    estFare.textContent = `$${promoView.total.toFixed(2)}`;
     if(fareMemberSavingsRow) fareMemberSavingsRow.hidden = discountView.discountPct <= 0;
     if(fareSavingsLabel) fareSavingsLabel.textContent = `${discountView.signedIn?'Member':'Schedule'} Savings (${discountView.discountPct}%)`;
     if(fareMemberSavings) fareMemberSavings.textContent = discountView.discountPct > 0 ? `-$${discountView.memberSavings.toFixed(2)}` : '-';
+    if($('fareHolidayPromoRow')) $('fareHolidayPromoRow').hidden = promoPct <= 0;
+    if($('fareHolidayPromo')) $('fareHolidayPromo').textContent = promoPct > 0 ? `-$${promoView.memberSavings.toFixed(2)}` : '-';
     if(memberDiscountNote){
       memberDiscountNote.textContent = discountView.discountPct > 0
         ? `${discountView.signedIn?'Member':'Schedule'} savings active: ${discountView.discountPct}% off this ride.`
@@ -1855,7 +1869,7 @@
     if(!fareEstimateSignature||(!force&&confirmedFareSignature===fareEstimateSignature)||(!force&&lastPromptedFareSignature===fareEstimateSignature))return;
     if(!getProgressState().allRequiredComplete||!destinationConfirmed)return;
     lastPromptedFareSignature=fareEstimateSignature;
-    const savings=Number(estimateState.memberSavings||0)+Number(appliedPromotion?.savings||0);
+    const savings=Number(estimateState.memberSavings||0)+Number(estimateState.promoSavings||0)+Number(appliedPromotion?.savings||0);
     const savingsNote=[savings>0?`Discount applied: $${savings.toFixed(2)}.`:'',!token()?'You are not receiving the 5% member discount. Sign up or sign in to receive it.':''].filter(Boolean).join(' ');
     if($('fareConfirmFuel')){$('fareConfirmFuel').textContent=savingsNote;$('fareConfirmFuel').hidden=!savingsNote;}
     if(fareConfirmAmount)fareConfirmAmount.textContent=`$${Number(estimateState.fare||0).toFixed(2)}`;
@@ -2656,16 +2670,73 @@
   }
   function applyInstitutionFromUrl(){
     try{
-      const raw = String(new URLSearchParams(location.search).get('institution') || '').trim().slice(0, 200);
-      if(!raw) return;
+      const params = new URLSearchParams(location.search);
+      const raw = String(params.get('institution') || '').trim().slice(0, 200);
+      // The Nex chat's own trip addresses travel on the same link as
+      // pickup / dropoff: pre-fill those fields and register each
+      // address in selectedTimingPlaces exactly like an address the
+      // visitor picked here through Google autocomplete, so timing /
+      // facility lookups and re-pricing treat them the same. The
+      // visitor still confirms the route in the normal step — the
+      // pre-fill changes nothing about that flow.
+      // Precedence: a resolved facility address (institutionAddress)
+      // IS the pickup, so it wins over the generic pickup parameter;
+      // the facility block below then re-registers that same address
+      // under the facility's name. Without a facility, the generic
+      // pickup applies on its own.
+      const pickupParam = String(params.get('pickup') || '').trim().slice(0, 300);
+      const dropoffParam = String(params.get('dropoff') || '').trim().slice(0, 300);
+      const facilityAddress = raw ? String(params.get('institutionAddress') || '').trim().slice(0, 300) : '';
+      let routeApplied = false;
+      const effectivePickup = facilityAddress || pickupParam;
+      if(effectivePickup && !facilityAddress){
+        const pickupInput = $('pickup');
+        if(pickupInput) pickupInput.value = effectivePickup;
+        selectedTimingPlaces.set(effectivePickup, { address: effectivePickup, name: effectivePickup, placeId: '', types: [] });
+        routeApplied = true;
+      }
+      if(dropoffParam){
+        const destinationInput = $('destination');
+        if(destinationInput) destinationInput.value = dropoffParam;
+        selectedTimingPlaces.set(dropoffParam, { address: dropoffParam, name: dropoffParam, placeId: '', types: [] });
+        routeApplied = true;
+      }
+      if(routeApplied) clearFlightLookup();
+      if(!raw){
+        if(routeApplied && typeof syncSectionProgressUi === 'function') syncSectionProgressUi();
+        return;
+      }
       const select = $('institutionSelect');
       if(!select) return;
       const custom = $('institutionCustom');
       if(custom) custom.value = raw;
       select.value = '__custom__';
+      // When the Nex chat resolved the facility's address (a listed
+      // pick there), it travels on the link as institutionAddress:
+      // pre-populate the pickup with it, registered exactly as if
+      // the facility had been picked here — the place is kept for
+      // the status line and the clear-take-back rule, and the
+      // address is registered in selectedTimingPlaces like a normal
+      // facility pickup (PR #216 semantics: editing the pickup
+      // afterwards keeps the institution and its rate). A typed
+      // facility name in the chat has no resolved address, so the
+      // link carries the name alone and the pickup is entered here,
+      // exactly as before.
+      const address = facilityAddress;
+      if(address){
+        institutionPlace = { name: raw, address, placeId: '', types: [] };
+        institutionPickupAddress = address;
+        const pickupInput = $('pickup');
+        if(pickupInput) pickupInput.value = address;
+        selectedTimingPlaces.set(address, { address, name: raw, placeId: '', types: [] });
+        clearFlightLookup();
+      }
       syncInstitutionUi(false);
       const status = $('institutionStatus');
-      if(status) status.textContent = `Institution from your Nex chat: ${raw} — the institutional rate is applied.`;
+      if(status) status.textContent = address
+        ? `Institution from your Nex chat: ${raw} — pickup set to ${address}, and the institutional rate is applied. You can edit the pickup address if needed.`
+        : `Institution from your Nex chat: ${raw} — the institutional rate is applied.`;
+      if((address || routeApplied) && typeof syncSectionProgressUi === 'function') syncSectionProgressUi();
     }catch{}
   }
   function initInstitutionField(){

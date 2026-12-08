@@ -267,6 +267,26 @@
   }
 
   function roundMoney(value){return Math.round((Number(value)+1e-9)*100)/100;}
+  // Holiday promotion (Fletcher, 2026-12-08): 20% off STANDARD-rate
+  // website ride requests, stacked on top of every other discount
+  // that applies within the standard rate set (member / schedule
+  // savings, coupons are handled separately in the booking flow).
+  // It never applies to the institutional / government competitive
+  // rate set, and never to broker, dispatch, facility or other
+  // non-website booking sources. The gate is the trip date (the
+  // America/New_York calendar date the fare engine already prices
+  // against for premiums): active 2026-12-08 through 2026-12-31
+  // inclusive, automatically off from 2027-01-01 — no code change
+  // is needed to end it. HOLIDAY_PROMO_END is the single constant
+  // to move if the promotion is ever extended.
+  const HOLIDAY_PROMO_PCT=20;
+  const HOLIDAY_PROMO_LABEL='Holiday discount';
+  const HOLIDAY_PROMO_START='2026-12-08';
+  const HOLIDAY_PROMO_END='2026-12-31';
+  function holidayPromoPct(dateISO){
+    const day=String(dateISO||'').slice(0,10);
+    return day>=HOLIDAY_PROMO_START&&day<=HOLIDAY_PROMO_END?HOLIDAY_PROMO_PCT:0;
+  }
   function applySavings(value,discountPct){
     const fullFare=roundMoney(Math.max(0,Number(value)||0));
     const total=roundMoney(fullFare*(1-Number(discountPct)/100));
@@ -348,7 +368,15 @@
       waitMinutes:stopWait+returnWait,
       metrics:{durationMinutes:Number(inputs.durationMinutes),trafficDurationMinutes:Number(inputs.trafficDurationMinutes),passengerLegs:inputs.passengerLegs,deadheadRoutes:inputs.deadheadRoutes,deadheadSegments:inputs.deadheadSegments.map(Number),returnTimePending:booking.returnTimePending}});
     const savings=applySavings(result.total,inputs.discountPct);
-    return {...result,rateSet:useGov?'gov':'standard',returnTimePending:!!booking.returnTimePending,discountPct:Number(inputs.discountPct),discountAmount:savings.memberSavings,discountedTotal:savings.total};
+    // Holiday promotion stacks last: 20% off the already-discounted
+    // standard-rate fare. Gov-rate trips are excluded (useGov), as
+    // are non-website sources — only public website ride requests
+    // (no source, or CUSTOMER / WEBSITE / ONLINE) qualify.
+    const bookingSource=String(booking.bookingSource||booking.booking_source||'').trim().toUpperCase();
+    const promoSourceEligible=!bookingSource||['CUSTOMER','WEBSITE','ONLINE','WEB'].includes(bookingSource);
+    const promoPct=!useGov&&promoSourceEligible?holidayPromoPct(bookingDateISO):0;
+    const promo=promoPct?applySavings(savings.total,promoPct):null;
+    return {...result,rateSet:useGov?'gov':'standard',returnTimePending:!!booking.returnTimePending,discountPct:Number(inputs.discountPct),discountAmount:savings.memberSavings,discountedTotal:promo?promo.total:savings.total,promoPct,promoAmount:promo?promo.memberSavings:0,promoLabel:promo?HOLIDAY_PROMO_LABEL:''};
   }
   function durationMinutes(text){
     const value=String(text||'');
@@ -509,5 +537,5 @@
     const fare=calculateBooking(normalized,inputs,settings);
     return {...fare,inputs};
   }
-  return {calculate,calculateBooking,calculateEstimate,resolveRateSet,resolveTripSchedule,resolveBookingInputs,routeMatchesBooking,getWaitingCharge,applySavings,roundMoney,scheduledEpoch,getPremiumRateReason,travelPolicy,serviceTravel,formatTravelMinutes,fuelPolicy,fuelProfiles};
+  return {calculate,calculateBooking,calculateEstimate,resolveRateSet,resolveTripSchedule,resolveBookingInputs,routeMatchesBooking,getWaitingCharge,applySavings,roundMoney,scheduledEpoch,getPremiumRateReason,travelPolicy,serviceTravel,formatTravelMinutes,fuelPolicy,fuelProfiles,holidayPromoPct,HOLIDAY_PROMO_PCT,HOLIDAY_PROMO_LABEL,HOLIDAY_PROMO_START,HOLIDAY_PROMO_END};
 });

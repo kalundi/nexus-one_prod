@@ -247,3 +247,77 @@ test('roundEstimate rounds to whole dollars under $100 and nearest $5 above', ()
   assert.equal(roundEstimate(205.37), 205);
   assert.equal(roundEstimate(731.59), 730);
 });
+
+test('institution booking link carries the resolved facility address for pickup pre-population', async () => {
+  const withAddress = await estimator.estimate({
+    ...baseInput,
+    institutionName: 'Suburban Hospital',
+    institutionAddress: '8600 Old Georgetown Rd, Bethesda, MD 20814, USA'
+  }, '10.1.0.90');
+  assert.equal(withAddress.status, 200);
+  assert.equal(withAddress.body.estimate.rateSet, 'gov', 'a named institution prices on the competitive rate set');
+  assert.ok(withAddress.body.answer.includes(
+    'mynexusride.com/?institution=Suburban%20Hospital&institutionAddress=8600%20Old%20Georgetown%20Rd%2C%20Bethesda%2C%20MD%2020814%2C%20USA'),
+    'the booking link carries the facility name and its resolved address');
+
+  const nameOnly = await estimator.estimate({ ...baseInput, institutionName: 'Suburban Hospital' }, '10.1.0.91');
+  assert.equal(nameOnly.status, 200);
+  assert.ok(nameOnly.body.answer.includes('mynexusride.com/?institution=Suburban%20Hospital'), 'the name-only link is still built');
+  assert.ok(!nameOnly.body.answer.includes('institutionAddress'), 'no address parameter when none was resolved');
+});
+
+test('holiday promo: a standard trip in the window gets 20% off, named in the answer', async () => {
+  const { status, body } = await estimator.estimate({ ...baseInput, date: '2026-12-15' }, '10.1.0.94');
+  assert.equal(status, 200);
+  // Same trip as the deterministic fixture (weekday, daytime, 20 mi):
+  // $137.95 before the promo; 20% off is $27.59, leaving $110.36,
+  // displayed rounded to the nearest $5.
+  assert.equal(body.estimate.promoPct, 20);
+  assert.ok(Math.abs(body.estimate.promoAmount - 27.59) < 0.001, `promo was ${body.estimate.promoAmount}`);
+  assert.ok(Math.abs(body.estimate.total - 110.36) < 0.02, `total was ${body.estimate.total}`);
+  assert.equal(body.estimate.displayTotal, 110);
+  assert.match(body.answer, /holiday discount \(20%\)/, 'the answer names the discount as its own item');
+  assert.match(body.answer, /through December 31, 2026/);
+});
+
+test('holiday promo: an institutional-rate trip in the window is NOT discounted', async () => {
+  const govInWindow = await estimator.estimate(
+    { ...baseInput, date: '2026-12-15', institutionName: 'Suburban Hospital' }, '10.1.0.95');
+  assert.equal(govInWindow.status, 200);
+  assert.equal(govInWindow.body.estimate.rateSet, 'gov');
+  assert.equal(govInWindow.body.estimate.promoPct, 0, 'the promo never touches the competitive rate set');
+  assert.equal(govInWindow.body.estimate.promoAmount, 0);
+  assert.ok(!/holiday discount/i.test(govInWindow.body.answer), 'no discount line on a gov-rate answer');
+  const govAfter = await estimator.estimate(
+    { ...baseInput, date: '2027-01-05', institutionName: 'Suburban Hospital' }, '10.1.0.96');
+  assert.equal(govInWindow.body.estimate.total, govAfter.body.estimate.total,
+    'the gov fare is the same inside and outside the promo window');
+});
+
+test('holiday promo: a standard trip after Dec 31, 2026 gets no promo', async () => {
+  const { status, body } = await estimator.estimate({ ...baseInput, date: '2027-01-05' }, '10.1.0.97');
+  assert.equal(status, 200);
+  assert.equal(body.estimate.promoPct, 0);
+  assert.equal(body.estimate.promoAmount, 0);
+  assert.ok(Math.abs(body.estimate.total - 137.95) < 0.02, 'the undiscounted fixture total stands');
+  assert.ok(!/holiday discount/i.test(body.answer));
+});
+
+test('booking link carries the trip pickup and dropoff for pre-population', async () => {
+  const plain = await estimator.estimate(baseInput, '10.1.0.92');
+  assert.equal(plain.status, 200);
+  assert.ok(plain.body.answer.includes(
+    'mynexusride.com/?pickup=22505%20Gateway%20Center%20Dr%2C%20Clarksburg%2C%20MD%2020871&dropoff=9100%20Key%20West%20Ave%2C%20Rockville%2C%20MD%2020850'),
+    'a standard estimate link carries both trip addresses');
+  assert.ok(!plain.body.answer.includes('institution='), 'no institution parameters on a standard trip');
+
+  const withAddress = await estimator.estimate({
+    ...baseInput,
+    institutionName: 'Suburban Hospital',
+    institutionAddress: '8600 Old Georgetown Rd, Bethesda, MD 20814, USA'
+  }, '10.1.0.93');
+  assert.equal(withAddress.status, 200);
+  assert.ok(withAddress.body.answer.includes(
+    '&pickup=22505%20Gateway%20Center%20Dr%2C%20Clarksburg%2C%20MD%2020871&dropoff=9100%20Key%20West%20Ave%2C%20Rockville%2C%20MD%2020850'),
+    'an institutional estimate link carries the trip addresses after the facility parameters');
+});

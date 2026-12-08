@@ -90,6 +90,11 @@ function sanitizeInputs(raw) {
   // re-prices stay on the competitive (institutional) rate set.
   const institutionName = cleanText(raw.institutionName, MAX_STATE_TEXT);
   if (institutionName) inputs.institutionName = institutionName;
+  // The facility's resolved address, when Nex picked the facility
+  // from its list: kept so the booking link built after a follow-up
+  // re-price can still pre-populate the pickup in the booking app.
+  const institutionAddress = cleanText(raw.institutionAddress, MAX_STATE_TEXT);
+  if (institutionAddress) inputs.institutionAddress = institutionAddress;
   for (const key of ['pickupState', 'dropoffState']) {
     const state = typeof raw[key] === 'string' ? raw[key].trim().toUpperCase() : '';
     if (/^[A-Z]{2}$/.test(state)) inputs[key] = state;
