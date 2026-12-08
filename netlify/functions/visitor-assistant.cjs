@@ -4,9 +4,15 @@
  *
  * POST /.netlify/functions/visitor-assistant
  *   { "question": "...",
- *     "state":   { "lastEstimate": { "inputs": {...}, "result": {...} } },
+ *     "state":   { "lastEstimate": { "inputs": {...}, "result": {...} },
+ *                  "bookingVideoOffered": true },
  *     "history": [{ "role": "user" | "assistant", "text": "..." }] }
- * -> { answer, sources, mode, state, estimate?, followup? }
+ * -> { answer, sources, mode, state, estimate?, followup?, relatedContent? }
+ *
+ * bookingVideoOffered is a one-bit flag the widget echoes back once
+ * Nex has proactively offered the booking walkthrough video, so the
+ * offer (attached as a relatedContent video on estimate, pricing,
+ * and booking answers) is made at most once per conversation.
  *
  * Answers come only from the website knowledge base
  * (_shared/visitor-knowledge.cjs) via _shared/visitor-assistant-core.cjs.

@@ -6,8 +6,15 @@
  * keeps the conversation in page memory only and sends it with each
  * chat message:
  *
- *   state:   { lastEstimate: { inputs, result } | null }
+ *   state:   { lastEstimate: { inputs, result } | null,
+ *              bookingVideoOffered?: true }
  *   history: [{ role: 'user' | 'assistant', text }]  (recent turns)
+ *
+ * bookingVideoOffered is a one-bit conversation flag: the assistant
+ * sets it once it has proactively offered the booking walkthrough
+ * video, so the offer is made at most once per conversation. Only
+ * the strict boolean true survives sanitizing; anything else (and
+ * the flag's absence) reads as "not offered yet".
  *
  * inputs are the exact fields the visitor-estimate service priced:
  * the addresses as entered AND as resolved, the measured road miles,
@@ -127,12 +134,15 @@ function sanitizeResult(raw) {
 
 function sanitizeState(raw) {
   if (!raw || typeof raw !== 'object') return { lastEstimate: null };
+  const offered = raw.bookingVideoOffered === true;
   const last = raw.lastEstimate && typeof raw.lastEstimate === 'object' ? raw.lastEstimate : null;
-  if (!last) return { lastEstimate: null };
+  if (!last) return offered ? { lastEstimate: null, bookingVideoOffered: true } : { lastEstimate: null };
   const inputs = sanitizeInputs(last.inputs);
   const result = sanitizeResult(last.result);
-  if (!inputs || !result) return { lastEstimate: null };
-  return { lastEstimate: { inputs, result } };
+  if (!inputs || !result) return offered ? { lastEstimate: null, bookingVideoOffered: true } : { lastEstimate: null };
+  const state = { lastEstimate: { inputs, result } };
+  if (offered) state.bookingVideoOffered = true;
+  return state;
 }
 
 function sanitizeHistory(raw) {
