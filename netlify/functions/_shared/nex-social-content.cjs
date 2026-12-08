@@ -58,4 +58,19 @@ function relatedFor(question,sources=[],catalog=CATALOG){
    : [guide,profile].filter(Boolean);
  return items.map(x=>({id:x.id,kind:x.kind,platform:x.platform||null,title:x.title,url:x.url,steps:topic==='booking'&&x.kind==='video'?[...BOOKING_STEPS]:undefined}));
 }
-module.exports={CATALOG,BOOKING_STEPS,isTrusted,topicFor,relatedFor};
+// The single booking walkthrough Nex may proactively offer after an
+// estimate, pricing, or booking answer (the visitor never has to ask
+// about social media to see it). Candidates come from the same two
+// vetted sources relatedFor uses — the first-party media index and
+// the curated catalog — and must pass the same trust checks; the
+// highest-priority video wins (today the catalog's narrated v6
+// walkthrough). Returns null when no booking video exists, so callers
+// attach nothing rather than inventing one.
+function bookingVideo(catalog=CATALOG){
+ const fromFeed=feedMedia('booking',3).map(media=>({...media,verified:true,priority:18}));
+ const candidates=[...fromFeed,...catalog].filter(item=>item && item.topic==='booking' && item.kind==='video' && isTrusted(item));
+ if(!candidates.length)return null;
+ const top=candidates.slice().sort((a,b)=>(b.priority||0)-(a.priority||0))[0];
+ return {id:top.id,kind:'video',platform:top.platform||null,title:top.title,url:top.url,steps:[...BOOKING_STEPS]};
+}
+module.exports={CATALOG,BOOKING_STEPS,isTrusted,topicFor,relatedFor,bookingVideo};

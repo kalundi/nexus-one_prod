@@ -896,6 +896,10 @@
   // the measured route so a same-route re-price can redraw its map.
   var lastEstimate = null;
   var lastRoute = null;
+  // Set once Nex has proactively offered the booking walkthrough
+  // video in this conversation; echoed to the assistant with each
+  // message so the offer is made at most once (page memory only).
+  var bookingVideoOffered = false;
   var chatHistory = [];
   var pendingAddressClarify = false;
   var pendingFollowupAddress = null;
@@ -981,6 +985,9 @@
     if (data.state && 'lastEstimate' in data.state) {
       lastEstimate = data.state.lastEstimate;
       if (!lastEstimate) lastRoute = null;
+    }
+    if (data.state && 'bookingVideoOffered' in data.state) {
+      bookingVideoOffered = data.state.bookingVideoOffered === true;
     }
     if ((data.mode === 'followup-estimate' || data.mode === 'model-estimate') && data.estimate) {
       addEstimateActions();
@@ -1108,12 +1115,17 @@
     var authHdr = staffAuthValue();
     var askHeaders = { 'content-type': 'application/json' };
     if (authHdr) askHeaders.authorization = 'Bearer ' + authHdr;
+    var statePayload = null;
+    if (lastEstimate || bookingVideoOffered) {
+      statePayload = { lastEstimate: lastEstimate };
+      if (bookingVideoOffered) statePayload.bookingVideoOffered = true;
+    }
     fetch(publicEstimateFollowup ? ENDPOINT : (authHdr ? STAFF_ENDPOINT : ENDPOINT), {
       method: 'POST',
       headers: askHeaders,
       body: JSON.stringify({
         question: q,
-        state: lastEstimate ? { lastEstimate: lastEstimate } : null,
+        state: statePayload,
         history: chatHistory.slice(0, -1),
         staffState: authHdr ? staffState : undefined
       })

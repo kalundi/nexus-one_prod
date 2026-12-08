@@ -236,7 +236,10 @@ test("Anthony's cost prompt chip is treated as pricing intent and closes with th
   assert.notEqual(body.mode, 'fallback');
   assert.ok(body.sources.includes('pricing'));
   assert.match(body.answer, /depends on the trip itself/);
-  assert.ok(body.answer.trimEnd().endsWith('You can book online at https://mynexusride.com or call (888) 639-5766.'));
+  assert.ok(body.answer.includes('You can book online at https://mynexusride.com or call (888) 639-5766.'));
+  // Pricing answers now close with the proactive booking-video offer
+  // (see tests/nex-proactive-video.test.cjs).
+  assert.ok(body.answer.trimEnd().endsWith('Want to see how booking works? Here\u2019s a short walkthrough:'));
   assert.ok(!/\$\s?\d/.test(body.answer), 'must not contain a dollar figure');
 });
 

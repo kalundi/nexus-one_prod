@@ -43,7 +43,12 @@ const {
   sanitizeState, sanitizeHistory, allowedFigures, detectFollowUp, describeChanges
 } = require('./visitor-conversation.cjs');
 
-const {relatedFor:relatedNexContent}=require('./nex-social-content.cjs');
+const {relatedFor:relatedNexContent,bookingVideo:defaultBookingVideo}=require('./nex-social-content.cjs');
+// Lead-in for the proactive booking-walkthrough video offer. The
+// offer is made at most once per conversation: the response state
+// carries bookingVideoOffered once it has been made (sanitized in
+// visitor-conversation.cjs), and the widget echoes that state back.
+const BOOKING_VIDEO_LEAD_IN = 'Want to see how booking works? Here\u2019s a short walkthrough:';
 const {answerFromWebsite}=require('./nex-live-website-retrieval.cjs');
 const BOOKING_CTA = `You can book online at ${CONTACT.bookingUrl} or call ${CONTACT.mainPhoneDisplay}.`;
 const FALLBACK_ANSWER =
@@ -756,7 +761,7 @@ function defaultEstimator() {
   return createEstimator({});
 }
 
-function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now, estimator = null } = {}) {
+function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now, estimator = null, bookingVideo = defaultBookingVideo } = {}) {
   const buckets = new Map(); // ip -> array of timestamps (ms)
   const WINDOW_MS = 10 * 60 * 1000;
   const MAX_PER_WINDOW = 20;
@@ -799,6 +804,39 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
     return { result, inputs };
   }
 
+  // Proactive booking-video offer: attach the first-party booking
+  // walkthrough (at most one video) to an estimate/pricing/booking
+  // response body, with the lead-in line, and mark the offer in the
+  // returned conversation state so it is never repeated in the same
+  // conversation. No-ops when the offer was already made, when no
+  // booking video exists, or when the response already carries a
+  // video (the booking how-to path) — in that last case the offer
+  // still counts as made, so a later estimate does not re-attach it.
+  function attachBookingVideoOffer(body, alreadyOffered) {
+    if (!body || typeof body.answer !== 'string') return body;
+    if (alreadyOffered) {
+      // No second offer — but keep the flag on the outgoing state
+      // (some paths rebuild the state from scratch) so the
+      // conversation record stays consistent.
+      if (body.state && typeof body.state === 'object') {
+        body.state = { ...body.state, bookingVideoOffered: true };
+      }
+      return body;
+    }
+    const video = typeof bookingVideo === 'function' ? bookingVideo() : null;
+    if (!video) return body;
+    const items = Array.isArray(body.relatedContent) ? body.relatedContent.slice() : [];
+    if (!items.some(item => item && item.kind === 'video')) {
+      items.unshift(video);
+      body.relatedContent = items.slice(0, 3);
+      if (!body.answer.includes(BOOKING_VIDEO_LEAD_IN)) {
+        body.answer = body.answer.replace(/\s+$/, '') + '\n\n' + BOOKING_VIDEO_LEAD_IN;
+      }
+    }
+    body.state = { ...(body.state || { lastEstimate: null }), bookingVideoOffered: true };
+    return body;
+  }
+
   // Layer 1: deterministic follow-ups over the stored trip.
   async function followUpAnswer(followUp, state, ip) {
     const stored = state.lastEstimate;
@@ -807,7 +845,7 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
         status: 200,
         body: {
           answer: 'Of course — let\u2019s start fresh. Tell me the pickup and drop-off for the new trip and I\u2019ll work out a rough estimate, or ask me anything about our services.',
-          sources: [], mode: 'followup-reset', state: { lastEstimate: null }
+          sources: [], mode: 'followup-reset', state: { lastEstimate: null, bookingVideoOffered: false }
         }
       };
     }
@@ -833,13 +871,11 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
     if (noop) {
       const label = stored.result.serviceLabel || stored.inputs.service;
       const tripWord = stored.inputs.tripType === 'ROUND_TRIP' ? 'round trip' : 'one way';
-      return {
-        status: 200,
-        body: {
-          answer: `That\u2019s the trip I already priced — the same ${label} ride, ${tripWord} — and the rough estimate is unchanged at about $${stored.result.displayTotal}. For the exact quote, book at ${CONTACT.bookingUrl} or call ${CONTACT.mainPhoneDisplay}.`,
-          sources: [], mode: 'followup-estimate', estimate: stored.result, state
-        }
+      const body = {
+        answer: `That\u2019s the trip I already priced — the same ${label} ride, ${tripWord} — and the rough estimate is unchanged at about $${stored.result.displayTotal}. For the exact quote, book at ${CONTACT.bookingUrl} or call ${CONTACT.mainPhoneDisplay}.`,
+        sources: [], mode: 'followup-estimate', estimate: stored.result, state
       };
+      return { status: 200, body: attachBookingVideoOffer(body, state.bookingVideoOffered === true) };
     }
     const { result, inputs } = await runEstimateOnStored(state, changes, ip);
     if (result.status === 429) return result;
@@ -857,13 +893,11 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
     }
     const lead = describeChanges(changes, (key) => (SERVICE_TYPES[key] && SERVICE_TYPES[key].label) || key);
     const newState = { lastEstimate: { inputs, result: result.body.estimate } };
-    return {
-      status: 200,
-      body: {
-        answer: lead + '\n\n' + result.body.answer,
-        sources: [], mode: 'followup-estimate', estimate: result.body.estimate, state: newState
-      }
+    const body = {
+      answer: lead + '\n\n' + result.body.answer,
+      sources: [], mode: 'followup-estimate', estimate: result.body.estimate, state: newState
     };
+    return { status: 200, body: attachBookingVideoOffer(body, state.bookingVideoOffered === true) };
   }
 
   async function ask(question, ip, context = {}) {
@@ -951,6 +985,14 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
     if (estimateBody) {
       body.estimate = estimateBody.estimate;
       body.state = { lastEstimate: { inputs: modelInputs, result: estimateBody.estimate } };
+    }
+    // Proactive booking-video offer: estimate answers, pricing
+    // answers, and booking answers carry the first-party walkthrough
+    // (once per conversation). Safety, greeting, and unrelated
+    // knowledge answers never trigger it — they carry no estimate
+    // and no pricing/booking source.
+    if (estimateBody || composed.sources.includes('pricing') || composed.sources.includes('booking-how')) {
+      attachBookingVideoOffer(body, state.bookingVideoOffered === true);
     }
     return { status: 200, body };
   }
