@@ -793,7 +793,8 @@ function createAssistant({ fetchImpl = fetch, env = process.env, now = Date.now,
       pickupLng: inputs.pickupLng,
       dropoffLat: inputs.dropoffLat,
       dropoffLng: inputs.dropoffLng,
-      institutionName: inputs.institutionName || ''
+      institutionName: inputs.institutionName || '',
+      institutionAddress: inputs.institutionAddress || ''
     }, ip);
     return { result, inputs };
   }

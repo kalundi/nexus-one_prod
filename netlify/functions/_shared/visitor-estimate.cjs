@@ -334,6 +334,10 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     // (institutional) rate set — the same trigger the booking app
     // and the fare engine's resolveRateSet use.
     const institutionName = String(body.institutionName || '').trim().slice(0, 300);
+    // The facility's resolved address, when the chat resolved one:
+    // carried onto the booking link so the booking app opens with
+    // the pickup pre-populated from it.
+    const institutionAddress = String(body.institutionAddress || '').trim().slice(0, 300);
     const tripType = String(body.tripType || 'ONE_WAY').trim().toUpperCase() === 'ROUND_TRIP' ? 'ROUND_TRIP' : 'ONE_WAY';
     const date = String(body.date || '').trim();
     const time = String(body.time || '').trim();
@@ -412,7 +416,16 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     const deadheadMiles = useGov ? 0 : deadheadAllowanceApplies ? Math.max(0, modeledDeadheadMiles - DEADHEAD_ALLOWANCE_MILES) : modeledDeadheadMiles;
     const deadheadCharge = deadheadMiles * Number(rate.perMile || 0);
     const cardPct = Number(fare.taxRatePct ?? effectiveRules.cardProcessingFeePct ?? 0);
-    const total = (Number(fare.subtotal || 0) + deadheadCharge) * (1 + cardPct / 100);
+    let total = (Number(fare.subtotal || 0) + deadheadCharge) * (1 + cardPct / 100);
+    // Holiday promotion (Fletcher, 2026-12-08): 20% off, stacked on
+    // top of everything above, for STANDARD-rate trips only — the
+    // institutional/government rate set (useGov) is excluded. The
+    // date gate lives in the fare engine (holidayPromoPct, keyed to
+    // the trip date): active through 2026-12-31, off from
+    // 2027-01-01, no manual removal needed.
+    const promoPct = !useGov && typeof fareEngine.holidayPromoPct === 'function' ? fareEngine.holidayPromoPct(date) : 0;
+    const promoAmount = promoPct ? Math.round(total * promoPct) / 100 : 0;
+    if (promoAmount > 0) total -= promoAmount;
     const displayTotal = roundEstimate(total);
     const service = SERVICE_TYPES[serviceKey];
 
@@ -451,10 +464,26 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
     const institutionSentence = useGov
       ? ` Because the patient is at ${institutionName}, this is priced at our institutional rate \u2014 the competitive rate for healthcare-facility trips, with no deadhead or card-processing fees figured in.`
       : '';
-    const bookingLink = useGov ? `${BOOKING_URL}/?institution=${encodeURIComponent(institutionName)}` : BOOKING_URL;
+    const promoSentence = promoAmount > 0
+      ? ` Our holiday discount (20%) is also applied \u2014 about $${Math.round(promoAmount)} off this fare, through December 31, 2026.`
+      : '';
+    // The trip's own addresses ride the link as well (pickup and
+    // dropoff above are already trimmed and capped at 300 chars), so
+    // the booking app opens with both ends pre-populated — for every
+    // estimate, not just institutional ones. When the facility's
+    // resolved address is present it IS the pickup, and the booking
+    // app gives it precedence over the generic pickup parameter.
+    const bookingParams = [];
+    if (useGov) {
+      bookingParams.push(`institution=${encodeURIComponent(institutionName)}`);
+      if (institutionAddress) bookingParams.push(`institutionAddress=${encodeURIComponent(institutionAddress)}`);
+    }
+    if (pickup) bookingParams.push(`pickup=${encodeURIComponent(pickup)}`);
+    if (dropoff) bookingParams.push(`dropoff=${encodeURIComponent(dropoff)}`);
+    const bookingLink = bookingParams.length ? `${BOOKING_URL}/?${bookingParams.join('&')}` : BOOKING_URL;
     const answer =
       `For ${article} ${service.label} ride, ${milesLine}, with pickup on ${formatDate(date)} at ${formatTime(time)}, your rough estimate is about $${displayTotal}.\n\n` +
-      `How I got there: the ${service.label} base fare, plus ${includedLine}${useGov ? '' : ', fuel'}${deadheadClause}.${premiumSentence}${shortNoticeSentence}${institutionSentence}\n\n` +
+      `How I got there: the ${service.label} base fare, plus ${includedLine}${useGov ? '' : ', fuel'}${deadheadClause}.${premiumSentence}${shortNoticeSentence}${institutionSentence}${promoSentence}\n\n` +
       `That is a rough estimate, not a final quote. For the exact quote, your reservation and booking, use the booking app at ${bookingLink} \u2014 or call ${MAIN_PHONE} and the team will set it up.`;
 
     return {
@@ -473,6 +502,8 @@ function createEstimator({ fareEngine = Fare, loadSettings = loadPlatformSetting
           premiumReason: premiumReason || null,
           premiumPct: premiumAmountApplies(fare) ? premiumPct : 0,
           shortNotice: Number(fare.shortNoticeCharge || 0) > 0,
+          promoPct: promoPct || 0,
+          promoAmount: promoAmount || 0,
           rateSet: useGov ? 'gov' : 'standard',
           institutionName: useGov ? institutionName : null
         }

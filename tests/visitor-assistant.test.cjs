@@ -724,7 +724,7 @@ function makeMapsStub(placesHandler, placesCalls) {
   };
 }
 
-function loadWidget(placesHandler) {
+function loadWidget(placesHandler, options = {}) {
   const placesCalls = [];
   const maps = makeMapsStub(placesHandler, placesCalls);
   const documentStub = {
@@ -737,6 +737,7 @@ function loadWidget(placesHandler) {
     google: { maps },
     matchMedia: () => ({ matches: true }), // reduced motion: no thinking-state delay
   };
+  if (options.speechRecognition) windowStub.SpeechRecognition = options.speechRecognition;
   const estimateCalls = [];
   const fetchStub = (url, opts) => {
     if (String(url).includes('visitor-estimate')) {
@@ -758,10 +759,15 @@ function loadWidget(placesHandler) {
   const widget = {
     placesCalls,
     estimateCalls,
+    tab,
+    panel,
+    input,
+    mic: panel.querySelector('#nvaMic'),
     open() { tab.click(); },
     send(text) { input.value = text; form.dispatch('submit'); },
     type(text) { input.value = text; input.dispatch('input', {}); },
     logText() { return log.children.map((c) => stripTags(c.innerHTML)).join('\n'); },
+    logHtml() { return log.children.map((c) => c.innerHTML).join('\n'); },
     chipLabels() { return chips.children.map((c) => c.textContent); },
     clickChip(label) {
       const chip = chips.children.find((c) => c.textContent === label);
@@ -848,6 +854,92 @@ test('place resolution: a single confident match is still accepted and echoed by
   await flush();
   assert.match(w.logText(), /Got it \u2014 pickup: Washington Monument, Washington, DC\./);
   assert.ok(!/exact name nearby/.test(w.logText()), 'a confident match never shows the mismatch line');
+});
+
+// ---------------------------------------------------------------
+// Voice input: a mocked SpeechRecognition, shaped like the real
+// Web Speech API surface the widget uses (start/stop, onresult with
+// interim/final results, onerror, onend).
+function makeFakeRecognition() {
+  class FakeRecognition {
+    constructor() {
+      FakeRecognition.instances.push(this);
+      this.started = false;
+      this.stopped = false;
+    }
+    start() { this.started = true; }
+    stop() { this.stopped = true; if (this.onend) this.onend(); }
+    emitResult(transcript, isFinal) {
+      const result = [{ transcript }];
+      result.isFinal = isFinal;
+      if (this.onresult) this.onresult({ resultIndex: 0, results: [result] });
+    }
+    emitError(error) { if (this.onerror) this.onerror({ error }); }
+  }
+  FakeRecognition.instances = [];
+  return FakeRecognition;
+}
+
+test('voice input: the mic button sits in the composer with an accessible label', () => {
+  const w = loadWidget((query, cb) => cb([], 'ZERO_RESULTS'), { speechRecognition: makeFakeRecognition() });
+  assert.ok(w.mic, 'the mic button exists');
+  assert.ok(w.panel.innerHTML.includes('id="nvaMic"'), 'the mic button is part of the composer markup');
+  assert.ok(w.panel.innerHTML.includes('aria-label="Speak to Nex by voice"'), 'the mic button carries an accessible label');
+  assert.ok(w.panel.innerHTML.includes('title="Speak to Nex"'), 'the mic button carries a title');
+  assert.equal(w.mic.disabled, false, 'the mic is enabled when speech recognition exists');
+});
+
+test('voice input: without SpeechRecognition the mic is disabled with an explanation, and typing still works', async () => {
+  const w = loadWidget((query, cb) => cb([], 'ZERO_RESULTS'));
+  assert.ok(w.mic, 'the mic button still renders');
+  assert.equal(w.mic.disabled, true, 'the mic is disabled when the browser has no speech recognition');
+  assert.match(w.mic.getAttribute('title') || '', /isn\u2019t supported in this browser/, 'the title explains the fallback');
+  w.open();
+  w.send('How much does a ride cost?');
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'typed chat works exactly as before');
+});
+
+test('voice input: interim results fill the input, and a final transcript is sent like a typed message', async () => {
+  const FakeRecognition = makeFakeRecognition();
+  const w = loadWidget((query, cb) => cb([], 'ZERO_RESULTS'), { speechRecognition: FakeRecognition });
+  w.open();
+  w.mic.click();
+  assert.equal(FakeRecognition.instances.length, 1, 'tapping the mic starts a recognition session');
+  const recognition = FakeRecognition.instances[0];
+  assert.equal(recognition.started, true);
+  assert.equal(recognition.lang, 'en-US');
+  assert.ok(w.mic.classList.contains('listening'), 'the mic shows its listening state');
+  assert.equal(w.input.getAttribute('placeholder'), 'Listening\u2026', 'the input announces listening');
+  recognition.emitResult('How much does a ride', false);
+  assert.equal(w.input.value, 'How much does a ride', 'interim speech fills the input without sending');
+  assert.ok(!/How much does a ride cost/.test(w.logText()), 'nothing is sent on an interim result');
+  recognition.emitResult('How much does a ride cost?', true);
+  assert.match(w.logText(), /How much does a ride cost\?/, 'the final transcript lands in the log as the visitor\u2019s message');
+  assert.match(w.logText(), /is the patient at a healthcare facility/, 'the final transcript went through the normal send path');
+  assert.ok(!w.mic.classList.contains('listening'), 'listening stops after the final result');
+});
+
+test('voice input: a second tap stops listening, closing the chat stops it too, and errors are spoken back in chat', async () => {
+  const FakeRecognition = makeFakeRecognition();
+  const w = loadWidget((query, cb) => cb([], 'ZERO_RESULTS'), { speechRecognition: FakeRecognition });
+  w.open();
+  w.mic.click();
+  const first = FakeRecognition.instances[0];
+  w.mic.click();
+  assert.equal(first.stopped, true, 'a second tap stops the session');
+  assert.ok(!w.mic.classList.contains('listening'), 'the listening state clears on stop');
+
+  w.mic.click();
+  const second = FakeRecognition.instances[1];
+  second.emitError('no-speech');
+  assert.match(w.logText(), /didn\u2019t hear anything/, 'a no-speech error is explained in chat, never a dead button');
+  assert.ok(!w.mic.classList.contains('listening'), 'the listening state clears on error');
+
+  w.mic.click();
+  const third = FakeRecognition.instances[2];
+  w.tab.click(); // close the panel
+  assert.equal(third.stopped, true, 'closing the chat stops listening');
+  assert.ok(!w.mic.classList.contains('listening'), 'the listening state clears when the chat closes');
 });
 
 // ---------------------------------------------------------------
@@ -1039,6 +1131,18 @@ test('smart Nex: naming a facility prices the estimate at the institutional rate
   assert.match(w.logText(), new RegExp('about \\$' + govTotal + '\\b'), 'the institutional total renders');
   assert.ok(w.logHtml().includes('mynexusride.com/?institution=Silver%20Spring%20Nursing%20Home'),
     'the booking link carries the institution into the booking app');
+  assert.ok(!w.logHtml().includes('institutionAddress'),
+    'a typed facility name has no resolved address, so the link carries the name alone and the app asks for the pickup');
+  assert.ok(w.logHtml().includes('&pickup=100%20Main%20Street%2C%20Clarksburg%2C%20MD&dropoff=200%20Elm%20Street%2C%20Rockville%2C%20MD'),
+    'the booking link still carries the trip pickup and dropoff the visitor entered');
+});
+
+test('smart Nex: a plain trip booking link carries the pickup and dropoff', async () => {
+  const w = loadSmartWidget();
+  await completeFirstEstimate(w);
+  assert.ok(w.logHtml().includes('mynexusride.com/?pickup=100%20Main%20Street%2C%20Clarksburg%2C%20MD&dropoff=200%20Elm%20Street%2C%20Rockville%2C%20MD'),
+    'the booking link pre-populates both ends of the trip in the booking app');
+  assert.ok(!w.logHtml().includes('institution='), 'no institution parameters on a trip from home');
 });
 
 test('smart Nex: picking a listed facility makes it the pickup', async () => {
@@ -1070,6 +1174,10 @@ test('smart Nex: picking a listed facility makes it the pickup', async () => {
   assert.equal(w.estimateCalls[0].pickup, 'Silver Spring Nursing Home, 100 Nursing Way, Silver Spring, MD',
     'the estimate is measured from the facility');
   assert.equal(w.estimateCalls[0].institutionName, 'Silver Spring Nursing Home', 'the estimate request carries the institution');
+  assert.ok(w.logHtml().includes('mynexusride.com/?institution=Silver%20Spring%20Nursing%20Home&institutionAddress=Silver%20Spring%20Nursing%20Home%2C%20100%20Nursing%20Way%2C%20Silver%20Spring%2C%20MD'),
+    'the booking link carries the listed facility\u2019s address so the app pre-populates the pickup');
+  assert.ok(w.logHtml().includes('&pickup=Silver%20Spring%20Nursing%20Home%2C%20100%20Nursing%20Way%2C%20Silver%20Spring%2C%20MD&dropoff=200%20Hospital%20Road%2C%20Annapolis%2C%20MD'),
+    'the generic pickup on the same link is that same facility address, and the dropoff travels too');
 });
 
 test('facility type-ahead: typing a name surfaces filtered institution suggestions, and picking one sets it as the pickup', async () => {
@@ -1141,6 +1249,10 @@ test('facility type-ahead: typing a name surfaces filtered institution suggestio
   assert.equal(w.estimateCalls[0].pickup, '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
     'the estimate is measured from the suggestion\u2019s resolved address');
   assert.equal(w.estimateCalls[0].institutionName, 'Suburban Hospital', 'the estimate request carries the institution');
+  assert.equal(w.estimateCalls[0].institutionAddress, '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
+    'the estimate request carries the resolved facility address');
+  assert.ok(w.logHtml().includes('mynexusride.com/?institution=Suburban%20Hospital&institutionAddress=8600%20Old%20Georgetown%20Rd%2C%20Bethesda%2C%20MD%2020814%2C%20USA'),
+    'the booking link carries the facility address so the app opens with the pickup pre-populated');
 });
 
 test('facility type-ahead: a picked suggestion with no resolvable address asks for the address, then proceeds', async () => {

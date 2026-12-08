@@ -67,6 +67,30 @@ test('sanitizeState keeps a well-formed stored estimate and drops garbage', asyn
   assert.deepEqual(sanitizeState(tampered), { lastEstimate: null }, 'out-of-range miles void the state');
 });
 
+test('sanitizeState keeps the trip pickup and dropoff for follow-up booking links', async () => {
+  const estimator = estimatorFor();
+  const state = await makeState(estimator, {});
+  const kept = sanitizeState(state);
+  assert.equal(kept.lastEstimate.inputs.pickup, state.lastEstimate.inputs.pickup);
+  assert.equal(kept.lastEstimate.inputs.dropoff, state.lastEstimate.inputs.dropoff);
+  assert.equal(kept.lastEstimate.inputs.pickupResolved, state.lastEstimate.inputs.pickupResolved,
+    'the resolved pickup survives sanitizing, so a follow-up booking link can still pre-populate it');
+  assert.equal(kept.lastEstimate.inputs.dropoffResolved, state.lastEstimate.inputs.dropoffResolved,
+    'the resolved dropoff survives sanitizing, so a follow-up booking link can still pre-populate it');
+});
+
+test('sanitizeState keeps the institution name and its resolved address', async () => {
+  const estimator = estimatorFor();
+  const state = await makeState(estimator, {
+    institutionName: 'Suburban Hospital',
+    institutionAddress: '8600 Old Georgetown Rd, Bethesda, MD 20814, USA'
+  });
+  const kept = sanitizeState(state);
+  assert.equal(kept.lastEstimate.inputs.institutionName, 'Suburban Hospital');
+  assert.equal(kept.lastEstimate.inputs.institutionAddress, '8600 Old Georgetown Rd, Bethesda, MD 20814, USA',
+    'the resolved facility address survives sanitizing, so a follow-up booking link can still pre-populate the pickup');
+});
+
 test('sanitizeHistory caps turns and text and drops unknown roles', () => {
   const raw = Array.from({ length: 12 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: 'turn ' + i }));
   const turns = sanitizeHistory(raw);

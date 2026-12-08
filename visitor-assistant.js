@@ -316,6 +316,11 @@
     '.nvaInput:focus{border-color:#0e5c8c}',
     '.nvaSend{flex:none;min-height:48px;min-width:76px;border:0;border-radius:11px;padding:11px 17px;background:#082f49;color:#fff;font:800 15.5px Manrope,sans-serif;cursor:pointer}',
     '.nvaSend:disabled{opacity:.55;cursor:wait}',
+    '.nvaMic{flex:none;min-height:48px;min-width:48px;border:1px solid #6e8ca3;border-radius:11px;padding:0;background:#fff;color:#082f49;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}',
+    '.nvaMic svg{width:22px;height:22px;fill:currentColor}',
+    '.nvaMic:disabled{opacity:.45;cursor:not-allowed}',
+    '.nvaMic.listening{background:#cf1f1f;border-color:#cf1f1f;color:#fff;animation:nvaMicPulse 1.2s ease-in-out infinite}',
+    '@keyframes nvaMicPulse{0%,100%{box-shadow:0 0 0 0 rgba(207,31,31,.45)}50%{box-shadow:0 0 0 9px rgba(207,31,31,0)}}',
     '.nvaNote{padding:0 14px 12px;background:#fff;color:#52677a;font-size:12.5px}',
     /* Structured estimate block: the priced answer's key values,
        built from the response's structured fields (never scraped
@@ -340,7 +345,7 @@
        ring in the brand mid-blue on light surfaces; on the dark
        controls a white ring backed by a blue halo, so the indicator
        keeps 3:1 against both the control and what surrounds it. */
-    '.nvaChip:focus-visible,.nvaCall:focus-visible,.nvaInput:focus-visible,.nvaMsg a:focus-visible,.nvaEstActions a:focus-visible,.nvaProposalConfirm:focus-visible,.nvaProposalCancel:focus-visible,.nvaPanel .nvaBookBtn:focus-visible{outline:3px solid #0e5c8c;outline-offset:2px}',
+    '.nvaChip:focus-visible,.nvaCall:focus-visible,.nvaInput:focus-visible,.nvaMic:focus-visible,.nvaMsg a:focus-visible,.nvaEstActions a:focus-visible,.nvaProposalConfirm:focus-visible,.nvaProposalCancel:focus-visible,.nvaPanel .nvaBookBtn:focus-visible{outline:3px solid #0e5c8c;outline-offset:2px}',
     '.nvaTab:focus-visible,.nvaClose:focus-visible,.nvaSend:focus-visible{outline:3px solid #ffffff;outline-offset:2px;box-shadow:0 0 0 6px #0e5c8c}',
     '/* Full height at every width: the drawer always spans 100dvh. */',
     '@media (prefers-reduced-motion:reduce){.nvaPanel,.nvaTab,.nvaBubble{transition:none!important}.nvaTypingGif{display:none}.nvaBubbleAvatar{display:none}}',
@@ -383,6 +388,7 @@
     '<a class="nvaCall" href="' + MAIN_PHONE_HREF + '">Call ' + MAIN_PHONE + '</a></div>' +
     '<form class="nvaForm" id="nvaForm"><label class="sr" id="nvaInputLabel" for="nvaInput" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Type your question</label>' +
     '<input class="nvaInput" id="nvaInput" type="text" autocomplete="off" maxlength="500" placeholder="' + DEFAULT_PLACEHOLDER + '">' +
+    '<button class="nvaMic" id="nvaMic" type="button" aria-label="Speak to Nex by voice" aria-pressed="false" title="Speak to Nex"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2h2v2a5 5 0 0 0 10 0v-2h2zM11 19h2v3h-2z"/></svg></button>' +
     '<button class="nvaSend" id="nvaSend" type="submit">Send</button></form>' +
     '<div class="nvaNote">Nex answers from the Nexus website. Anonymous question categories may be counted to improve answers; full chat messages, names and addresses are not saved in analytics. Addresses entered for estimates are used to calculate distance, not stored in chat analytics. Do not share medical details here. Bookings collect trip details separately.</div>';
 
@@ -673,6 +679,7 @@
   // where the visitor left the conversation.
   function closePanel(restoreFocusOverride) {
     if (!panel.classList.contains('open')) return;
+    stopVoiceInput();
     var restoreFocus = typeof restoreFocusOverride === 'boolean' ? restoreFocusOverride : false;
     if (typeof restoreFocusOverride !== 'boolean') {
       try {
@@ -920,6 +927,10 @@
     };
     if (p.returnMiles) inputs.returnMiles = p.returnMiles;
     if (p.institutionName) inputs.institutionName = p.institutionName;
+    // The facility's resolved address (a listed pick in the chat):
+    // remembered so the booking link can pre-populate the pickup.
+    var institutionAddress = p.institutionAddress || flow.institutionAddress;
+    if (institutionAddress) inputs.institutionAddress = institutionAddress;
     ['pickupState', 'dropoffState', 'pickupLat', 'pickupLng', 'dropoffLat', 'dropoffLng'].forEach(function (k) {
       if (p[k] != null && p[k] !== '') inputs[k] = p[k];
     });
@@ -932,8 +943,31 @@
     actions.className = 'nvaEstActions';
     // Carry a named institution into the booking app so it opens
     // with the institution set and competitive pricing applied.
+    // When Nex resolved the facility's address (a listed pick), the
+    // address travels too, so the booking app opens with the pickup
+    // already filled from it — the facility is not re-asked.
     var institution = lastEstimate && lastEstimate.inputs && lastEstimate.inputs.institutionName;
-    var href = institution ? BOOKING_URL + '/?institution=' + encodeURIComponent(institution) : BOOKING_URL;
+    var institutionAddress = lastEstimate && lastEstimate.inputs && lastEstimate.inputs.institutionAddress;
+    var inputs = (lastEstimate && lastEstimate.inputs) || {};
+    // The trip's own addresses travel too, so the booking app opens
+    // with the pickup and drop-off already filled — not just the
+    // facility case. The resolved (geocoded) forms are preferred:
+    // they are the full addresses the estimate was measured on. The
+    // facility's resolved address IS the pickup when one was picked,
+    // so it takes precedence over the generic pickup value (in the
+    // chat they are the same address; the booking app applies the
+    // same precedence). Values are length-capped like
+    // institutionAddress before they go on the link.
+    var pickup = String(institutionAddress || inputs.pickupResolved || inputs.pickup || '').trim().slice(0, 300);
+    var dropoff = String(inputs.dropoffResolved || inputs.dropoff || '').trim().slice(0, 300);
+    var params = [];
+    if (institution) {
+      params.push('institution=' + encodeURIComponent(institution));
+      if (institutionAddress) params.push('institutionAddress=' + encodeURIComponent(institutionAddress));
+    }
+    if (pickup) params.push('pickup=' + encodeURIComponent(pickup));
+    if (dropoff) params.push('dropoff=' + encodeURIComponent(dropoff));
+    var href = params.length ? BOOKING_URL + '/?' + params.join('&') : BOOKING_URL;
     actions.innerHTML = '<a class="nvaEstBook nvaBookBtn" href="' + href + '" target="_blank" rel="noopener">Book a Ride \u2014 exact quote</a>';
     log.appendChild(actions);
   }
@@ -1276,7 +1310,7 @@
 
   function startEstimateFlow() {
     trackNex('nex_estimate_started');
-    flow = { step: 'facilityAsk', facilityAsked: true, pickup: '', dropoff: '', service: '', tripType: '', date: '', time: '', pendingDate: '', geoFails: { pickup: 0, dropoff: 0 }, pickupPlace: null, dropoffPlace: null, placeOptions: null, route: null, institutionName: '', facilityOptions: null };
+    flow = { step: 'facilityAsk', facilityAsked: true, pickup: '', dropoff: '', service: '', tripType: '', date: '', time: '', pendingDate: '', geoFails: { pickup: 0, dropoff: 0 }, pickupPlace: null, dropoffPlace: null, placeOptions: null, route: null, institutionName: '', institutionAddress: '', facilityOptions: null };
     renderChips();
     addMessage('I can work out a rough estimate right here \u2014 no need to open the booking app first. I just need a few details. (Availability itself is confirmed when you book.)\n\n' + STEP_PROMPTS.facilityAsk, 'bot');
     setPlaceholder('Yes or no\u2026');
@@ -1297,7 +1331,12 @@
       pendingDate: '', geoFails: { pickup: 0, dropoff: 0 },
       pickupPlace: null, dropoffPlace: null, placeOptions: null, route: lastRoute,
       pickupEntered: inp.pickup, dropoffEntered: inp.dropoff, addressChange: which,
-      institutionName: inp.institutionName || '', facilityOptions: null, facilityAsked: true
+      institutionName: inp.institutionName || '',
+      // The facility's resolved address stays valid across a
+      // drop-off change, but a pickup change replaces the facility
+      // as the pickup — its old address must not travel again.
+      institutionAddress: which === 'pickup' ? '' : (inp.institutionAddress || ''),
+      facilityOptions: null, facilityAsked: true
     };
     flow[which] = '';
     renderChips();
@@ -1607,6 +1646,10 @@
 
   function setInstitution(name, place) {
     flow.institutionName = name || '';
+    // Only a listed pick resolves the facility's address; a typed
+    // name has none, and the booking link then carries the name
+    // alone (the app asks for the pickup address as today).
+    flow.institutionAddress = (name && place && place.formatted) ? place.formatted : '';
     flow.facilitySuggestions = null;
     if (name && place && place.formatted) {
       // A facility picked from the region-guided list has a resolved
@@ -2059,6 +2102,7 @@
               pickup: flow.pickup, dropoff: flow.dropoff,
               service: flow.service, tripType: flow.tripType,
               institutionName: flow.institutionName || '',
+              institutionAddress: flow.institutionAddress || '',
               date: flow.date, time: flow.time,
               loadedMiles: out.miles, durationMinutes: out.minutes,
               pickupState: from.state, dropoffState: to.state,
@@ -2336,6 +2380,121 @@
   renderChips();
 
   input.addEventListener('input', onFacilityInput);
+
+  // ---------------------------------------------------------------
+  // Voice input: the visitor can speak to Nex instead of typing,
+  // via the Web Speech API where the browser offers it. Interim
+  // results fill the input as they arrive; a final result is sent
+  // through handleUserText — the exact same path as a typed
+  // message — so the conversation stays hands-free. Browsers
+  // without SpeechRecognition keep the typed chat exactly as
+  // before, with the mic disabled and its title explaining why.
+  var micBtn = panel.querySelector('#nvaMic');
+  var SpeechRecognitionCtor = (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)) || null;
+  var voiceRecognition = null;
+  var voiceListening = false;
+  var voicePlaceholder = '';
+
+  function setVoiceListening(on) {
+    voiceListening = on;
+    if (!micBtn) return;
+    micBtn.classList.toggle('listening', on);
+    micBtn.setAttribute('aria-pressed', String(on));
+    if (on) {
+      voicePlaceholder = input.getAttribute('placeholder') || DEFAULT_PLACEHOLDER;
+      micBtn.setAttribute('title', 'Listening — tap to stop');
+      input.setAttribute('placeholder', 'Listening\u2026');
+    } else {
+      micBtn.setAttribute('title', 'Speak to Nex');
+      if (voicePlaceholder) input.setAttribute('placeholder', voicePlaceholder);
+    }
+  }
+
+  function stopVoiceInput() {
+    if (voiceRecognition) {
+      try { voiceRecognition.stop(); } catch (e) { /* already stopped */ }
+    }
+    if (voiceListening) setVoiceListening(false);
+  }
+
+  function voiceErrorMessage(code) {
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      return 'I couldn\u2019t access the microphone \u2014 please check the browser\u2019s microphone permission, or just type your message.';
+    }
+    if (code === 'no-speech') {
+      return 'I didn\u2019t hear anything \u2014 tap the microphone and try again, or type your message.';
+    }
+    if (code === 'audio-capture') {
+      return 'No microphone was found on this device \u2014 you can type your message instead.';
+    }
+    return 'Voice input hit a snag \u2014 you can type your message instead.';
+  }
+
+  function startVoiceInput() {
+    if (!SpeechRecognitionCtor || !micBtn) return;
+    if (voiceListening) { stopVoiceInput(); return; }
+    var recognition;
+    try {
+      recognition = new SpeechRecognitionCtor();
+    } catch (e) {
+      addMessage(voiceErrorMessage(''), 'bot');
+      return;
+    }
+    voiceRecognition = recognition;
+    recognition.lang = 'en-US';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+    var finalText = '';
+    var sent = false;
+    recognition.onresult = function (event) {
+      var interim = '';
+      var results = event.results || [];
+      for (var i = event.resultIndex || 0; i < results.length; i++) {
+        var result = results[i];
+        var transcript = (result && result[0] && result[0].transcript) || '';
+        if (result && result.isFinal) finalText += transcript;
+        else interim += transcript;
+      }
+      if (finalText) {
+        // A final transcript is a complete message: send it through
+        // the normal path, exactly as if it had been typed and sent.
+        var toSend = finalText.trim();
+        stopVoiceInput();
+        if (toSend && !sent) {
+          sent = true;
+          handleUserText(toSend);
+        }
+      } else if (interim) {
+        input.value = interim;
+      }
+    };
+    recognition.onerror = function (event) {
+      setVoiceListening(false);
+      addMessage(voiceErrorMessage(event && event.error), 'bot');
+    };
+    recognition.onend = function () {
+      if (voiceListening) setVoiceListening(false);
+    };
+    setVoiceListening(true);
+    try {
+      recognition.start();
+    } catch (e) {
+      setVoiceListening(false);
+      addMessage(voiceErrorMessage(''), 'bot');
+    }
+  }
+
+  if (micBtn) {
+    if (SpeechRecognitionCtor) {
+      micBtn.addEventListener('click', startVoiceInput);
+    } else {
+      micBtn.disabled = true;
+      micBtn.classList.add('unsupported');
+      micBtn.setAttribute('title', 'Voice input isn\u2019t supported in this browser \u2014 you can type your message instead');
+      micBtn.setAttribute('aria-label', 'Voice input isn\u2019t supported in this browser');
+    }
+  }
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
