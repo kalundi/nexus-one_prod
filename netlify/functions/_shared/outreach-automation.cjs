@@ -1,8 +1,8 @@
 const Email=require('./email.cjs');
 const Graph=require('./ms-graph.cjs');
 const audience=require('../../../data/montgomery-tier-a-outreach-pilot.json');
-const {OUTREACH_CAMPAIGN:moduleCampaign,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST,outreachHtml,SIGNATURE_CARD_CID}=require('./outreach-content.cjs');
-const CAMPAIGN_DEFS={};for(const def of [moduleCampaign,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST])if(def?.id)CAMPAIGN_DEFS[def.id]=def;
+const {OUTREACH_CAMPAIGN:moduleCampaign,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST,BOOSTED_VIDEO_BROADCAST,outreachHtml,SIGNATURE_CARD_CID}=require('./outreach-content.cjs');
+const CAMPAIGN_DEFS={};for(const def of [moduleCampaign,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST,BOOSTED_VIDEO_BROADCAST])if(def?.id)CAMPAIGN_DEFS[def.id]=def;
 const {SIGNATURE_CARD_BASE64}=require('./outreach-signature-image.cjs');
 const {randomUUID}=require('node:crypto');
 const normalize=value=>String(value??'').trim().toLowerCase();
