@@ -32,7 +32,7 @@ try{
 }catch(error){await client.query('ROLLBACK');throw error}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const connectionString=process.env.NETLIFY_DB_URL||process.env.DATABASE_URL;
+ const connectionString=process.env.DATABASE_URL||process.env.NETLIFY_DB_URL;
  if(!connectionString)throw Error('Set DATABASE_URL or NETLIFY_DB_URL to import training materials');
  const pool=new pg.Pool({connectionString,ssl:{rejectUnauthorized:false}}),client=await pool.connect();
  try{await seedTraining(client)}finally{client.release();await pool.end()}
