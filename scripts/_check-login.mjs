@@ -5,7 +5,8 @@ const { Pool } = pg;
 const connectionString = process.env.DATABASE_URL || process.env.NETLIFY_DB_URL;
 const pool = new Pool({ connectionString, ssl: { rejectUnauthorized: false } });
 
-const password = process.env.NEXUS_ADMIN_PASSWORD || 'NexusAdmin042!';
+const password = process.env.NEXUS_ADMIN_PASSWORD;
+if (!password) throw Error('Set NEXUS_ADMIN_PASSWORD');
 const email = process.env.NEXUS_ADMIN_EMAIL || 'admin@nexusmt.com';
 const expectedHash = crypto.createHash('sha256').update(password).digest('hex');
 
@@ -15,8 +16,6 @@ if (!u) {
   console.log('USER NOT FOUND in database for email:', email);
 } else {
   console.log('User found:', u.email, '| role:', u.role, '| active:', u.active);
-  console.log('Stored hash :', u.password_hash);
-  console.log('Expected hash:', expectedHash);
   console.log('Match:', u.password_hash === expectedHash ? '✓ PASS' : '✗ FAIL - passwords do not match');
 }
 await pool.end();

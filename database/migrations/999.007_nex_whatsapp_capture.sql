@@ -60,3 +60,7 @@ DO $$ BEGIN
    nex_whatsapp_followups,nex_whatsapp_contacts FROM authenticated;
  END IF;
 END $$;
+
+INSERT INTO schema_migrations(version,description)
+VALUES('999.007','WhatsApp coexistence capture events, messages, follow-ups and contacts')
+ON CONFLICT(version) DO NOTHING;
