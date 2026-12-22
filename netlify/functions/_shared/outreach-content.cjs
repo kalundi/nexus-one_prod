@@ -63,6 +63,30 @@ const WEDNESDAY_AGREEMENT_BROADCAST={
  signature:OUTREACH_CAMPAIGN.signature,
  complianceFooter:OUTREACH_CAMPAIGN.complianceFooter
 };
+// Owner-approved one-off broadcast (2026-12-09): the boosted "Ask Nex" ride-price
+// video, sent to the approved outreach audience plus verified service requesters
+// (data/boosted-video-outreach-audience.json, built by
+// scripts/prepare-boosted-video-audience.py — Winter Growth, which declined
+// outreach, is excluded there). Its own campaign id keeps its delivery state
+// separate. Single broadcast, no follow-up. Unlike the Wednesday follow-up it
+// deliberately carries NO cross-campaign reply exclusion: the approved list
+// includes facilities already in conversation with Nexus. Postmark and local
+// suppressions are still imported and rechecked before every individual send,
+// exactly as with the other campaigns. The higher sendsPerRun/dailyCap let the
+// full audience go out inside the one-hour window. Starts enabled
+// (owner-approved broadcast); the plain-text signature is the one Fletcher
+// approved in the send draft.
+const BOOSTED_VIDEO_BROADCAST={
+ id:'nexus-boosted-video-2026',status:'APPROVED',sendEnabled:true,startEnabled:true,
+ name:'Boosted video broadcast — Ask Nex ride price',subject:'See Nexus in action: a ride price in under a minute',
+ fromName:OUTREACH_CAMPAIGN.fromName,fromEmail:OUTREACH_CAMPAIGN.fromEmail,replyTo:OUTREACH_CAMPAIGN.replyTo,
+ testRecipient:OUTREACH_CAMPAIGN.testRecipient,timezone:OUTREACH_CAMPAIGN.timezone,sendWindow:'Any day, 9:30-10:30 AM',
+ sendDays:['Sun','Mon','Tue','Wed','Thu','Fri','Sat'],sendsPerRun:15,dailyCap:300,
+ message:`Hello,\n\nThank you for being part of the Nexus Medical Transit community. I wanted to share a short video we just released that shows how simple getting a medical ride price can be.\n\nIn the video, a family member opens nexusmt.com, taps Nex, answers a few quick questions, and gets a price on the spot — $84 for a wheelchair ride, with our 20% holiday discount already applied through December 31.\n\nWatch the video here: https://facebook.com/reel/1523689329649474/\n\nIf your facility or family needs dependable transportation — ambulatory, wheelchair, stretcher, or bariatric — we would be glad to help. You can book online at mynexusride.com or call us at (888) 639-5766.\n\nThank you for the work you do for the people in your care.\n\nWarm regards,`,
+ followUpMessage:null,
+ signature:`Fletcher Kalundi\nNexus Medical Transit LLC\n(888) 639-5766 · (888) 760-4990\ncontact@nexusmt.com · nexusmt.com · mynexusride.com`,
+ complianceFooter:OUTREACH_CAMPAIGN.complianceFooter
+};
 const escapeEmailHtml=value=>clean(value).replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function outreachHtml(contactName,facilityName,followUp=false,def=OUTREACH_CAMPAIGN){
  const template=followUp&&def.followUpMessage?def.followUpMessage:def.message;
@@ -86,4 +110,4 @@ function outreachHtml(contactName,facilityName,followUp=false,def=OUTREACH_CAMPA
  return `<div style="font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#153247;line-height:1.55">${header}${paragraphs}${signatureBlock}<hr style="border:0;border-top:1px solid #d7e2e9;margin:24px 0"><div style="margin:0 0 14px" aria-label="Follow Nexus Medical Transit">${social}</div><p style="font-size:12px;color:#52677a">${footer}</p></div>`;
 }
 
-module.exports={OUTREACH_CAMPAIGN,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST,SIGNATURE_CARD_CID,outreachHtml};
+module.exports={OUTREACH_CAMPAIGN,EMERGENCY_PLAN_ROUND,WEDNESDAY_AGREEMENT_BROADCAST,BOOSTED_VIDEO_BROADCAST,SIGNATURE_CARD_CID,outreachHtml};
